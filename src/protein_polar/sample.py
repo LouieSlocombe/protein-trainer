@@ -61,11 +61,16 @@ def frames(run: Run, state: Row, replica: int) -> Iterator[Row]:
 
 def generate(run: Run, submit: bool, poll: float) -> None:
     """Resume existing jobs before considering a replacement array."""
+    if submit and not 0 < poll < 86400:
+        raise ValueError("Invalid polling interval")
     if not run.complete("solvation"):
         raise ValueError("Run prepare before sample")
     run.cfg.sampling.schedule()
     scheduled = run.out / "workflow"
     with exclusive(scheduled / "sampling.lock"):
+        for pending in scheduled.glob("sampling-*/submitting.json"):
+            if not pending.with_name("submission.json").exists():
+                raise ValueError(f"Unconfirmed Slurm submission. Check {pending}")
         prior = sorted(scheduled.glob("sampling-*/submission.json"))
         for receipt in prior:
             wait_for_array(receipt.parent, poll)

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 from collections.abc import Callable, Sequence
 from contextlib import redirect_stdout
@@ -11,6 +12,7 @@ from functools import partial
 from pathlib import Path
 
 import yaml
+from openmm import OpenMMException
 
 from . import __version__
 from .benchmark import benchmark
@@ -23,6 +25,7 @@ from .export import export
 from .fit import fit
 from .fragment import fragment
 from .label import label
+from .pipeline import pipeline
 from .prepare import prepare
 from .repair import repair
 from .sample import sample
@@ -33,6 +36,7 @@ from .storage import Row, Run
 from .validate import validate
 
 STAGES = {
+    "run": ("structure or prepared inputs", "data/manifest.jsonl"),
     "source": ("structure", "source/selected.cif"),
     "repair": ("source", "system/protein.cif"),
     "prepare": ("inputs", "system/state.json"),
@@ -58,7 +62,7 @@ def parser() -> argparse.ArgumentParser:
     origin = cli.add_mutually_exclusive_group()
     origin.add_argument("--pdb", type=str, help="Local PDB or mmCIF file")
     origin.add_argument("--pdb-id", help="RCSB accession")
-    cli.add_argument("--assembly", default="auto")
+    cli.add_argument("--assembly")
     cli.add_argument("--structure-model", type=int)
     cli.add_argument("--chain", action="append", default=[])
     cli.add_argument("--run-dir", type=Path)
@@ -98,6 +102,53 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
+def pipeline_plan(run: Run, args: argparse.Namespace, missing: list[str]) -> Row:
+    """Describe both input routes without touching the network or scratch."""
+    executor = "slurm" if args.submit else "local" if args.execute_local else None
+    if not executor:
+        missing.append("--execute-local or --submit")
+    exe = Path(os.getenv("ORCA_EXE", ""))
+    if not exe.is_absolute() or not exe.is_file() or not os.access(exe, os.X_OK):
+        missing.append("ORCA_EXE")
+    if args.submit:
+        missing.extend(
+            name for name in ("sbatch", "squeue", "sacct") if not shutil.which(name)
+        )
+    if args.expand and not args.budget_core_hours:
+        missing.append("--budget-core-hours")
+    cfg = run.cfg
+    info: Row = {
+        "executor": executor,
+        "blind_evaluated": False,
+        "mode": "raw" if cfg.source else "prepared",
+        "outputs": {
+            name: str(run.out / name)
+            for name in (
+                "system",
+                "trajectories",
+                "fragments",
+                "selection",
+                "qm",
+                "data",
+                "reserved",
+            )
+        },
+        "reference": cfg.reference.model_dump(),
+        "automatic_sites": not cfg.fragments.sites if cfg.source else "when unmapped",
+        "quota_policy": cfg.fragments.shortfall,
+    }
+    if cfg.source:
+        info.update(
+            structure=cfg.source.model_dump(),
+            preparation=cfg.preparation.model_dump(),
+            conditions=cfg.conditions.model_dump(by_alias=True),
+            solvent=cfg.solvent.model_dump(),
+            sampling=cfg.sampling.model_dump(),
+            frames_per_replica=cfg.sampling.schedule()[1],
+        )
+    return info
+
+
 def plan(run: Run, args: argparse.Namespace) -> Row:
     """Describe work without creating artifacts or loading trajectory data."""
     stage = args.stage
@@ -110,6 +161,8 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
     )
     target = run.cfg.labels if args.expand else preflight
     estimates = {
+        "run": target,
+        "sample": len(run.cfg.sampling.seeds) if run.cfg.source else 0,
         "label": run.cfg.exploration.labels_per_round if args.round else target,
         "fit": len(run.cfg.fit.member_seeds) if args.committee else 1,
         "benchmark": int(not args.predictions),
@@ -125,7 +178,9 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
         missing = (
             ["structure"] if src.file and not (run.root / src.file).is_file() else []
         )
+    details = pipeline_plan(run, args, missing) if stage == "run" else {}
     return {
+        **details,
         "stage": stage,
         "depends_on": dependency,
         "seed": run.seed,
@@ -164,6 +219,15 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         raise ValueError("Seed must be nonnegative")
     if args.dry_run:
         return plan(run, args)
+    if args.stage == "run":
+        if args.round or not (args.execute_local or args.submit):
+            raise ValueError("Choose --execute-local or --submit for the pilot")
+        return pipeline(
+            run,
+            Executor(args.submit, args.workers, args.poll_seconds),
+            expand=args.expand,
+            budget=args.budget_core_hours,
+        )
     if args.execute_local and args.stage != "label":
         raise ValueError("--execute-local requires label")
     if args.submit and args.stage not in {
@@ -177,7 +241,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         raise ValueError("--submit is only valid for job stages")
     if args.stage == "source":
         return ingest(run)
-    if run.cfg.source:
+    if args.stage == "repair" or run.cfg.source:
         ingest(run)
     else:
         run.initialize()
@@ -195,6 +259,11 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         return local[args.stage](run)
     if args.stage == "label":
         return reference(run, args)
+    return model_stage(run, args)
+
+
+def model_stage(run: Run, args: argparse.Namespace) -> Row:
+    """Dispatch independent benchmarking and training stages."""
     if any(
         not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
         for name in [args.model, *args.members]
@@ -230,29 +299,42 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
     raise ValueError(f"Unknown stage {args.stage}")
 
 
+def source_options(run: Run, args: argparse.Namespace) -> None:
+    """Validate raw source overrides even when restoring an existing run."""
+    if args.pdb or args.pdb_id:
+        run.set_source(Source(file=args.pdb, pdb_id=args.pdb_id))
+    else:
+        run.set_source(None)
+    if args.assembly or args.structure_model is not None or args.chain:
+        if not run.cfg.source:
+            raise ValueError("Source selection requires --pdb or --pdb-id")
+        selection = run.cfg.source.model_dump()
+        if args.assembly:
+            selection["assembly"] = args.assembly
+        if args.structure_model is not None:
+            selection["model"] = args.structure_model
+        if args.chain:
+            selection["chains"] = args.chain
+        run.set_source(Source.model_validate(selection))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse options, print a machine-readable summary and return a process code."""
     args = parser().parse_args(argv)
     demo = args.stage == "demo"
     config = args.config or Path("config/demo.yaml" if demo else "config/protein.yaml")
     out = args.run_dir or Path("work/demo" if demo else "work/pilot")
-    if demo and not args.config and not config.is_file():
-        config = Path(sys.prefix) / "share/protein-polar/config/demo.yaml"
+    installed = not args.config and not config.is_file()
+    if installed:
+        config = Path(sys.prefix) / "share/protein-polar" / config
         out = out.resolve()
     try:
         run = Run.open(config, out, args.seed)
-        source = None
-        if args.pdb or args.pdb_id:
-            source = Source(
-                file=args.pdb,
-                pdb_id=args.pdb_id,
-                assembly=args.assembly,
-                model=args.structure_model,
-                chains=args.chain,
-            )
-        run.set_source(source)
+        if installed and not demo:
+            run = Run(run.cfg, Path.cwd(), run.out, run.seed)
+        source_options(run, args)
         print(json.dumps(execute(run, args), indent=2, allow_nan=False))
-    except (OSError, ValueError, KeyError, yaml.YAMLError) as error:
+    except (OSError, ValueError, KeyError, OpenMMException, yaml.YAMLError) as error:
         print(f"protein-polar: {error}", file=sys.stderr)
         return 1
     return 0

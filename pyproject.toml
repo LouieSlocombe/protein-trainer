@@ -39,9 +39,10 @@ dependencies = [
 where = ["src"]
 
 [tool.setuptools.data-files]
-"share/protein-polar/config" = ["config/demo.yaml"]
+"share/protein-polar/config" = ["config/demo.yaml","config/protein.yaml","config/smoke.yaml"]
 "share/protein-polar/tests/fixtures" = [
   "tests/fixtures/state.yaml",
+  "tests/fixtures/peptide.pdb",
   "tests/fixtures/topology.pdb",
   "tests/fixtures/replica_*.dcd",
 ]

@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from protein_polar.discover import Discovery
-from protein_polar.fragment import family, samples
+from protein_polar.fragment import check_bonds, family, samples
 from protein_polar.geometry import image
 from protein_polar.prepare import prepared
 from protein_polar.select import select
@@ -82,6 +82,46 @@ def test_salt_and_protected_contacts(run: Run) -> None:
     assert all(s["category"] != "packing" for s in Discovery(run, state).torsions(0))
     state["bonds"].append([5, 0])
     assert not Discovery(run, state).branch(1, 4)
+
+
+def test_hydrogen_bond_direction_and_chirality(run: Run) -> None:
+    state: Row = {
+        "groups": [
+            {
+                "kind": "peptide",
+                "atoms": {"N": 0, "CA": 1, "C": 2, "CB": 3, "H": 4},
+                "charge": 0,
+            },
+            {"kind": "peptide", "atoms": {"O": 5}, "charge": 0},
+        ],
+        "elements": ["N", "C", "C", "C", "H", "O"],
+        "protected": [],
+        "bonds": [[0, 1], [1, 2], [1, 3], [0, 4]],
+    }
+    discovery = Discovery(run, state)
+    coords = np.array(
+        [
+            [1.4, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.4, 0.0],
+            [0.0, 0.0, 1.5],
+            [2.4, 0.0, 0.0],
+            [4.4, 0.0, 0.0],
+        ]
+    )
+    assert discovery.classify(0, 5, 3, coords) == "hbond"
+    coords[5] = [1.4, 3.0, 0.0]
+    assert discovery.classify(0, 5, 3, coords) is None
+    reflected = coords.copy()
+    reflected[3, 2] *= -1
+    with pytest.raises(ValueError, match="chirality"):
+        check_bonds(state, {0}, coords, reflected)
+    reflected[3, 2] *= 2
+    with pytest.raises(ValueError, match="stretches"):
+        check_bonds(state, {0}, coords, reflected)
+    state["bonds"].append([4, 2])
+    with pytest.raises(ValueError, match="valence"):
+        check_bonds(state, {0}, coords, coords)
 
 
 def test_quota_reallocation(pool: Run) -> None:

@@ -65,3 +65,21 @@ def test_charged_peptide(raw: Run, tmp_path: Path, neutralize: bool) -> None:
     assert result["counterions"] == {"K+": int(neutralize), "Cl-": 0}
     assert not result["virtual_sites"]
     assert sum(g["charge"] for g in prepared(raw)["groups"]) == result["charge"]
+
+
+def test_crystallographic_water_mapping(raw: Run, tmp_path: Path) -> None:
+    path = tmp_path / "wet.pdb"
+    peptide = Path("tests/fixtures/peptide.pdb").read_text()
+    oxygen = (
+        "HETATM   29  O   HOH B   4      10.100   9.850   0.250  1.00  0.00           O"
+    )
+    path.write_text(peptide.replace("END", oxygen + "\nEND"))
+    raw.set_source(Source(file=str(path)))
+    ingest(raw)
+    solvate(raw)
+    state = prepared(raw)
+    water = state["groups"][3]["atoms"]
+    assert state["residue_ids"][3] == "B:4"
+    assert state["source_indices"][water["O"]] == 15
+    assert water["M"] in state["virtual_sites"]
+    assert state["source_indices"][water["M"]] is None

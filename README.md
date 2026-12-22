@@ -1,15 +1,17 @@
 # protein-polar
 
 A Conda-based implementation of the [MACE-POLAR experiment plan](MACE_POLAR_Protein_Fine_Tuning_Plan.md)
-for pre-prepared, explicitly mapped OpenMM systems. The development objective is to
-measure matched energy differences and physical core forces. Blind evaluation
-and production calculations are deferred.
+for soluble proteins. Start with a local PDB or mmCIF file, an RCSB accession,
+or a mapped OpenMM topology and periodic DCDs. The workflow prepares the
+protein, generates solvated replicas, selects paired fragments and collects
+ORCA energies and forces. The development objective is to measure matched
+energy differences and physical core forces. Blind evaluation stays disabled.
 
 ```bash
 conda env create -f build_tools/environment.yml
 conda activate protein-polar
 python -m pip install --no-build-isolation --no-deps -e .
-protein-polar label --config config/protein.yaml --run-dir work/pilot --dry-run
+protein-polar run --pdb tests/fixtures/peptide.pdb --dry-run
 protein-polar demo
 ```
 
@@ -20,6 +22,87 @@ All paths are relative to the directory containing `config/` unless absolute.
 A dry run prints the resolved inputs, missing files, dependency, counts and
 output without creating run artifacts. Use a new run directory if the input
 files, settings or seed change. See [CPU development](build_tools/README.md).
+
+## From a structure to labels
+
+Preview the pilot without downloading a structure, creating files or running
+calculations. Supply exactly one source. The dry run lists assumptions and
+missing prerequisites. It cannot resolve structural ambiguities before reading
+the entry.
+
+```bash
+protein-polar run --pdb inputs/protein.pdb --run-dir work/local --dry-run
+protein-polar run --pdb-id "$PDB_ID" --run-dir work/pilot --dry-run
+```
+
+For a short CPU check of preparation and sampling, run the following commands
+from the repository. The [smoke profile](config/smoke.yaml) saves only two
+frames per replica and cannot establish equilibrium. It uses no ORCA license
+when stopping at selection.
+
+```bash
+protein-polar prepare --config config/smoke.yaml --run-dir work/small --pdb tests/fixtures/peptide.pdb
+for stage in sample fragment select; do
+  protein-polar "$stage" --config config/smoke.yaml --run-dir work/small
+done
+```
+
+For the actual pilot, configure [ORCA resources](#reference-calculations)
+first. The following command includes five 5 ns classical trajectories and
+up to 12 initial gradient jobs. Use the local file option in place of the
+accession if desired. Use `--submit` in place of `--execute-local` to submit
+and monitor Slurm arrays for sampling and labeling.
+
+```bash
+protein-polar run --pdb-id "$PDB_ID" --run-dir work/pilot --execute-local
+# Only after checking the initial results and projected cost
+protein-polar run --run-dir work/pilot --execute-local --expand --budget-core-hours "$PILOT_CEILING"
+```
+
+Rerun the same command to resume. Keep the configuration, source and seed
+unchanged and the original local file available. The run remembers the source
+and checks the cached accession download. Keep specifying `--config` for a
+custom profile. The CLI prints stage progress to stderr and a JSON result to
+stdout. Inspect `progress.json`, `qm/progress.json` and stage checks under
+`checks/`. The controller verifies completed files and stops on changes.
+A failed stage leaves its inputs and diagnostics available for inspection.
+
+### Preparation and sampling choices
+
+- `source` preserves the original bytes and records the selection in
+  `source/origin.json`. Use `--assembly deposited` for the deposited model, or
+  name an assembly with `--assembly 1`. Multiple models require
+  `--structure-model`. Repeat `--chain` to select chains after assembly.
+  The default uses a unique assembly when present.
+- `repair` selects one alternate location per residue by mean occupancy,
+  repairs supported missing heavy atoms with PDBFixer and rebuilds hydrogens
+  at the configured pH. Review `system/preparation.md` for variants, disulfides,
+  termini, repairs, omissions and charges. Internal gaps or unsupported
+  ligands, metals and cofactors require a resolved structure or mapped inputs.
+  Preserve essential partners. Explicit exclusions and overrides use author
+  chain and residue identifiers including insertion codes. For example, a
+  configuration can specify `preparation.altlocs: {"A:42B": "A"}`,
+  `preparation.variants: {"A:15": HID}`, `preparation.retain_waters: true`
+  or `preparation.remove_residues: ["B:801"]` for a confirmed disposable group.
+- `prepare` generates a periodic ff19SB system with OPC water, 1.2 nm padding,
+  neutralizing ions and 0.15 M added NaCl. The initial water packing uses
+  OpenMM's four-site TIP4P-Ew box. OPC constraints and virtual sites define
+  the final coordinates. Inspect the net charge, actual salt concentration and
+  particle counts in `system/solvation.json`. The topology, final atom map,
+  system XML and full-precision starting coordinates are under `system/`.
+- `sample` minimizes, heats under restraints, releases them in stages and
+  runs constant-pressure replicas. Use `sampling.platform` for CPU, Reference,
+  CUDA or OpenCL on a compatible installation. The default uses one CPU thread.
+  Review density, energy and temperature in `trajectories/<seed>/simulation.json`.
+  Checkpoints include the simulation state and the last confirmed DCD boundary.
+  Use the same OpenMM build, platform and hardware for resuming a replica.
+- `fragment` and `select` discover sites when none are supplied. Set
+  `fragments.residues` to a list of residue identifiers to restrict centres,
+  or `fragments.sites` to explicit definitions to replace discovery. Review
+  `selection/availability.json` for class counts and shortages. The pilot's
+  `shortfall: redistribute` fills shortages within the same replica. Set
+  `shortfall: error` for strict quotas. Insufficient total candidates still
+  stop the run. Oversized complete fragments retain a separate job queue.
 
 ## Prepared input contract
 
@@ -33,7 +116,7 @@ Verify trajectory ordering independently since DCD carries no atom names.
 Give the first saved time and stride in ps. Supply a fully resolved singlet
 system with physical hydrogens and complete connectivity.
 
-Define each site by a unique name, category, generator, core indices, two
+For optional manual sites, define each by a unique name, category, generator, core indices, two
 bonded indices forming a rotation axis, moving core atoms and a small nonzero
 angle in degrees. The protected list pairs zero-based residue indices that
 must stay together. The bundled Gly–Ser–Gly, water and sodium coordinates are
@@ -41,8 +124,10 @@ synthetic software fixtures and have no experimental interpretation.
 
 ## Import and selection
 
-Run `prepare`, `sample`, `fragment` and `select` in order with the same
-configuration, seed and run directory. Here `sample` imports existing DCDs.
+For prepared systems omit the raw source options and use `run` with the
+prepared-input configuration. Alternatively, run `prepare`, `sample`, `fragment`
+and `select` in order with the same configuration, seed and run directory.
+In this mode `sample` imports existing DCDs.
 It checks the box and atom count, stores length in Å and resumes by verified
 replica. Fragments use the first radius and first strictly larger shell.
 Use `segment` for contiguous backbone neighbours or `contact` for spatial

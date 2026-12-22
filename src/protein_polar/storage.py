@@ -154,7 +154,16 @@ class Run:
             else {k: checksum(p) for k, p in self.inputs.items()},
         }
         if manifest.exists():
-            if read(manifest)["identity"] != identity:
+            prior = read(manifest)
+            saved = prior["identity"]
+            # New optional fields may be absent in a prepared-input manifest.
+            # Only accept their defaults after verifying the original digest.
+            if (
+                saved["config_hash"] != digest(prior["configuration"])
+                or saved["inputs"] != identity["inputs"]
+                or saved["seed"] != self.seed
+                or Experiment.model_validate(prior["configuration"]) != self.cfg
+            ):
                 raise ValueError("Run inputs changed. Choose a new --run-dir")
             return
         save(

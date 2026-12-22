@@ -167,7 +167,7 @@ def family(run: Run, state: Row, frame: Row, site: Row) -> Row:
         **meta,
         "state_id": state["state_id"],
         "site": site["name"],
-        "source_core": site["core"],
+        **({"source_core": site["core"]} if not state["sites"] else {}),
         "family_id": family_id,
         "fragment_class": site["category"],
         "descriptor": descriptor(xyz, site, samples[2]),

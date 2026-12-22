@@ -5,11 +5,14 @@ stand-ins for accelerator calls. They establish software behaviour only.
 Use the [run instructions](README.md) and the [original scientific plan](MACE_POLAR_Protein_Fine_Tuning_Plan.md)
 for the following steps.
 
-1. **Prepare inputs externally.** Resolve the biological state, protonation,
-   disulfides, hydrogens and ions. Verify the mapped singlet topology and
-   each periodic replica before import. Collect additional independent
-   conformations if the chosen sites or rare contacts are missing. The package
-   cannot infer atom order from DCD, repair chemistry or optimize caps.
+1. **Validate the target state.** Review the selected assembly, protonation,
+   disulfides, retained waters, ions, source indices and actual concentration.
+   Resolve missing loops and essential unsupported partners before launching
+   the full run. Validate the equilibration schedule, inspect density,
+   temperature, energy and relevant contacts, and estimate decorrelation on
+   production trajectories. The CPU smoke profile only tests data flow.
+   Inspect discovered sites, class shortfalls and cap placement. Assess whether
+   any cuts require constrained cap optimization or independent embedded checks.
 2. **Check the reference engine.** Review cuts, collisions, stereochemistry,
    charges and perturbations. Run the 12-job ORCA 6 preflight with site-specific
    CPU and memory allocations. Confirm basis, functional, nonlocal correlation,

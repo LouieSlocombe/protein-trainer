@@ -17,6 +17,11 @@ jobs:
     name: All checks passed
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      OPENMM_DEFAULT_PLATFORM: CPU
+      OPENMM_CPU_THREADS: 1
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
     permissions:
       contents: read
     steps:
@@ -39,5 +44,6 @@ jobs:
           python -m build --no-isolation
           python -m pip install --no-deps --force-reinstall dist/*.whl
           (cd "$RUNNER_TEMP" && protein-polar demo --run-dir wheel-demo)
+          (cd "$RUNNER_TEMP" && protein-polar run --pdb-id 1ABC --dry-run)
           python -m pip install --no-deps --no-build-isolation --force-reinstall dist/*.tar.gz
           python -m protein_polar --help
