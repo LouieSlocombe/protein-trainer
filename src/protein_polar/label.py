@@ -1,0 +1,147 @@
+"""Prepare the ORCA preflight, cost-gated expansion and bounded retries."""
+
+import math
+from collections import defaultdict
+
+from .fragment import samples
+from .orca import PROTOCOL, parse, render, xyz
+from .storage import Row, Run, digest, read, rows, save_rows, write
+from .workflow import batch
+
+
+def jobs(run: Run, round_id: int = 0) -> list[Row]:
+    """Bind selection, geometry and protocol to immutable calculation IDs."""
+    protocol = digest(
+        [
+            6,
+            PROTOCOL,
+            run.cfg.reference.model_dump(
+                exclude={"max_retries", "max_accepted_pilot_labels"}
+            ),
+        ]
+    )
+    selected = list(rows(run.out / f"selection/round_{round_id:02d}.jsonl"))
+    expected = run.cfg.exploration.labels_per_round if round_id else run.cfg.labels
+    if 4 * len(selected) != expected or len({r["family_id"] for r in selected}) != len(
+        selected
+    ):
+        raise ValueError("Selection and label budget differ")
+    work = []
+    for item in selected:
+        if run.cfg.sampling.split(item["replica"]) != item["split"] or (
+            round_id and item["split"] != "train"
+        ):
+            raise ValueError("Invalid acquisition or split")
+        for sample in samples(run, item):
+            job_id = digest([protocol, sample["geometry_hash"]])
+            sample_id = "s_" + digest([item["family_id"], job_id])
+            work.append(
+                {
+                    **item,
+                    **sample,
+                    "round": round_id,
+                    "protocol_id": protocol,
+                    "job_id": job_id,
+                    "sample_id": sample_id,
+                    "fixture": run.cfg.fixture,
+                }
+            )
+    if len({j["job_id"] for j in work}) != expected:
+        raise ValueError("Duplicate geometry in selected labels")
+    return work
+
+
+def preflight(work: list[Row]) -> list[Row]:
+    """Take one complete training family per replica first, up to three."""
+    train = [j for j in work if j["split"] == "train"]
+    first: dict[int, str] = {}
+    for job in train:
+        first.setdefault(job["replica"], job["family_id"])
+    order = list(dict.fromkeys([*first.values(), *(j["family_id"] for j in train)]))
+    return [j for j in train if j["family_id"] in order[:3]]
+
+
+def attempt_number(run: Run, job: Row) -> int | None:
+    """Skip active jobs, verified results and exhausted retry budgets."""
+    directory = run.out / "qm" / job["job_id"]
+    for index in range(run.cfg.reference.max_retries + 1):
+        attempt = directory / f"attempt_{index:02d}"
+        if not attempt.exists():
+            return index
+        if not (attempt / "status.json").exists():
+            return None
+        try:
+            parse(job, attempt)
+        except (OSError, ValueError, KeyError):
+            continue
+        return None
+    return None
+
+
+def label(
+    run: Run,
+    *,
+    expand: bool = False,
+    budget: float | None = None,
+    submit: bool = False,
+    round_id: int = 0,
+) -> Row:
+    """Stage inputs for preflight or an explicitly budgeted expansion."""
+    if not 0 <= round_id <= run.cfg.exploration.max_rounds_before_review:
+        raise ValueError("Round outside configured review window")
+    work = jobs(run, round_id)
+    root = run.out / "qm"
+    manifest = root / f"round_{round_id:02d}.jsonl"
+    if round_id or expand:
+        costs = read(root / "cost.json")
+        estimate = (
+            costs["forecast_core_hours"]
+            if not round_id
+            else costs["mean_core_hours"] * len(work)
+        )
+        if (
+            not costs["preflight_complete"]
+            or budget is None
+            or not math.isfinite(budget)
+            or budget <= 0
+            or estimate > budget
+        ):
+            raise ValueError(
+                "Complete the preflight and supply a sufficient --budget-core-hours"
+            )
+    else:
+        work = preflight(work)
+        if manifest.exists() and len(list(rows(manifest))) > len(work):
+            raise ValueError("Pilot already expanded. Use --expand")
+    queues: dict[str, list[list[str]]] = defaultdict(list)
+    for job in work:
+        directory = root / job["job_id"]
+        for filename, content in (
+            ("geometry.xyz", xyz(job)),
+            ("orca.inp", render(job)),
+        ):
+            path = directory / filename
+            if path.exists() and path.read_text() != content:
+                raise ValueError("Existing QM input differs from the manifest")
+            write(path, [content])
+        attempt = attempt_number(run, job)
+        if attempt is not None:
+            group = (
+                "oversize" if job["oversize"] else f"size_{len(job['species']) // 50}"
+            )
+            queues[group].append(
+                ["python", "-m", "protein_polar.workflow", str(directory), str(attempt)]
+            )
+    save_rows(manifest, work)
+    if run.cfg.fixture and not submit:
+        return {
+            "planned": len(work),
+            "pending": sum(map(len, queues.values())),
+            "synthetic": True,
+        }
+    launches = {k: batch(run, f"orca_{k}", v, submit) for k, v in queues.items()}
+    return {
+        "planned": len(work),
+        "pending": sum(map(len, queues.values())),
+        "batches": launches,
+    }

@@ -1,0 +1,146 @@
+"""Collect verified ORCA labels, report failures and isolate blind data."""
+
+from collections import Counter, defaultdict
+from io import StringIO
+from pathlib import Path
+
+import numpy as np
+from ase import Atoms
+from ase.io import write as write_ase
+
+from .label import jobs, preflight
+from .orca import parse
+from .storage import Row, Run, read, rows, save, save_rows, write
+
+
+def extxyz(job: Row) -> str:
+    """Serialize a single finite cluster using the MACE energy and force keys."""
+    atoms = Atoms(
+        job["species"],
+        positions=job["pos"],
+        pbc=False,
+        info={k: job[k] for k in ("charge", "spin", "sample_id", "REF_energy")},
+    )
+    atoms.new_array("REF_forces", np.asarray(job["REF_forces"], dtype=float))
+    stream = StringIO()
+    write_ase(stream, atoms, format="extxyz")
+    return stream.getvalue()
+
+
+def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
+    """Preserve all attempts and quarantine failures with specific reasons."""
+    directory = run.out / "qm" / job["job_id"]
+    total = 0.0
+    result: Row = {"status": "pending"}
+    for attempt in sorted(directory.glob("attempt_*")):
+        status = attempt / "status.json"
+        if not status.is_file():
+            break
+        try:
+            timing = read(status)
+            hours = timing["cores"] * timing["elapsed_s"] / 3600
+            if not np.isfinite(hours) or hours < 0:
+                raise ValueError("Invalid core-hours")
+            total += hours
+            data = parse(job, attempt)
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            failures.append(
+                {"job_id": job["job_id"], "attempt": str(attempt), "reason": str(error)}
+            )
+            result = {"status": "quarantined"}
+        else:
+            result = {
+                "status": "accepted",
+                "raw_output_path": str(attempt / "orca.out"),
+                **data,
+            }
+            break
+    return {**job, **result, "core_hours": total}
+
+
+def account(run: Run, results: list[Row]) -> Row:
+    """Estimate total pilot cost by atom-count bins, including failed attempts."""
+    pilot = jobs(run)
+    check = {j["job_id"] for j in preflight(pilot)}
+    measured = [j for j in results if not j["round"]]
+    accepted = {j["job_id"] for j in measured if j["status"] == "accepted"}
+    elapsed = sum(j["core_hours"] for j in measured)
+    bins: dict[int, list[float]] = defaultdict(list)
+    for job in measured:
+        if job["status"] == "accepted":
+            bins[len(job["species"]) // 50].append(job["core_hours"])
+    mean = elapsed / max(1, len(accepted))
+    rate = {k: sum(values) / len(values) for k, values in bins.items()}
+    remaining = sum(
+        rate.get(len(j["species"]) // 50, mean)
+        for j in pilot
+        if j["job_id"] not in accepted
+    )
+    return {
+        "preflight_complete": check <= accepted,
+        "pilot_spent_core_hours": elapsed,
+        "mean_core_hours": mean,
+        "bin_means": rate,
+        "forecast_core_hours": elapsed + remaining,
+        "extrapolated_bins": sorted(
+            {len(j["species"]) // 50 for j in pilot} - rate.keys()
+        ),
+        "total_core_hours": sum(j["core_hours"] for j in results),
+    }
+
+
+def write_partition(
+    directory: Path, records: list[Row], splits: dict[str, str]
+) -> None:
+    """Only publish complete matched families to the training and evaluation files."""
+    save_rows(directory / "manifest.jsonl", records)
+    for split, name in splits.items():
+        write(
+            directory / f"{name}.xyz",
+            (
+                extxyz(j)
+                for j in records
+                if j["split"] == split and j["complete_family"]
+            ),
+        )
+
+
+def collect(run: Run) -> Row:
+    """Rebuild cumulative partitions from the verified archive."""
+    root = run.out / "qm"
+    failures: list[Row] = []
+    records = []
+    for path in sorted(root.glob("round_*.jsonl")):
+        round_id = int(path.stem.removeprefix("round_"))
+        expected = jobs(run, round_id)
+        staged = list(rows(path))
+        if staged != expected and (round_id or staged != preflight(expected)):
+            raise ValueError("QM manifest differs from selection")
+        for job in staged:
+            if run.cfg.sampling.split(job["replica"]) != job["split"]:
+                raise ValueError("Replica split mismatch in job manifest")
+            records.append(inspect_job(run, job, failures))
+    if not records:
+        raise ValueError("Run label before collect")
+    counts = Counter(j["family_id"] for j in records if j["status"] == "accepted")
+    for job in records:
+        job["complete_family"] = counts[job["family_id"]] == 4
+    write_partition(
+        run.out / "data",
+        [j for j in records if j["split"] != "blind_test"],
+        {"train": "train", "validation": "valid"},
+    )
+    write_partition(
+        run.out / "reserved",
+        [j for j in records if j["split"] == "blind_test"],
+        {"blind_test": "blind"},
+    )
+    save_rows(root / "quarantine.jsonl", failures)
+    cost = account(run, records)
+    save(root / "cost.json", cost)
+    return {
+        "accepted": sum(counts.values()),
+        "complete_families": sum(n == 4 for n in counts.values()),
+        "failed_attempts": len(failures),
+        "cost": cost,
+    }

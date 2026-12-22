@@ -9,7 +9,10 @@ from pathlib import Path
 import yaml
 
 from . import __version__
+from .collect import collect
+from .demo import demo
 from .fragment import fragment
+from .label import label
 from .prepare import prepare
 from .sample import sample
 from .select import select
@@ -40,6 +43,12 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--seed", type=int, default=101)
     cli.add_argument("--dry-run", action="store_true", help="Show a read-only plan")
     cli.add_argument("--version", action="version", version=__version__)
+    cli.add_argument("--expand", action="store_true", help="Expand past the preflight")
+    cli.add_argument("--budget-core-hours", type=float)
+    cli.add_argument("--round", type=int, default=0)
+    cli.add_argument(
+        "--submit", action="store_true", help="Explicitly submit this batch to Slurm"
+    )
     return cli
 
 
@@ -71,7 +80,21 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
     """Dispatch a stage after validating immutable run inputs."""
     if args.dry_run:
         return plan(run, args.stage)
+    if args.submit and args.stage != "label":
+        raise ValueError("--submit is only valid for job stages")
     run.initialize()
+    if args.stage == "demo":
+        return demo(run)
+    if args.stage == "label":
+        return label(
+            run,
+            expand=args.expand,
+            budget=args.budget_core_hours,
+            submit=args.submit,
+            round_id=args.round,
+        )
+    if args.stage == "collect":
+        return collect(run)
     if args.stage == "prepare":
         return prepare(run)
     if args.stage in {"sample", "fragment", "select"}:
