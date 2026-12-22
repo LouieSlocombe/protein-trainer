@@ -43,6 +43,13 @@ class Sampling(Schema):
     )
     first_time_ps: NonNegativeFloat
     output_stride_ps: PositiveFloat
+    production_ns_per_replica: PositiveFloat = 5.0
+    timestep_fs: PositiveFloat = 2.0
+    equilibration_steps_per_stage: PositiveInt = 25000
+    minimize_iterations: PositiveInt = 1000
+    checkpoint_frames: PositiveInt = 10
+    platform: Literal["CPU", "CUDA", "OpenCL", "Reference"] = "CPU"
+    cpu_threads: PositiveInt = 1
     seeds: list[PositiveInt] = Field(min_length=3)
     split_by_replica: dict[Split, list[PositiveInt]]
 
@@ -58,6 +65,19 @@ class Sampling(Schema):
         ):
             raise ValueError("Replica splits must partition all seeds exactly once")
         return self
+
+    def schedule(self) -> tuple[int, int]:
+        """Require evenly spaced saved frames on exact integration steps."""
+        stride = self.output_stride_ps * 1000 / self.timestep_fs
+        count = self.production_ns_per_replica * 1000 / self.output_stride_ps
+        if self.first_time_ps != self.output_stride_ps or any(
+            round(x) < 1 or not isclose(x, round(x), rel_tol=1e-12)
+            for x in (stride, count)
+        ):
+            raise ValueError(
+                "Set first_time_ps equal to the stride, integral steps and whole frames"
+            )
+        return round(stride), round(count)
 
     def split(self, replica: int) -> Split:
         """Look up an input replica, rejecting unassigned frames."""

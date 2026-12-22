@@ -7,7 +7,9 @@ from ase.geometry import cellpar_to_cell
 from mdtraj.formats import DCDTrajectoryFile
 
 from .prepare import prepared
-from .storage import Row, Run, checksum, digest, read, save, save_rows
+from .simulate import simulate
+from .storage import Row, Run, checksum, digest, exclusive, read, save, save_rows
+from .workflow import batch, batch_path, wait_for_array
 
 
 def frames(run: Run, state: Row, replica: int) -> Iterator[Row]:
@@ -57,8 +59,42 @@ def frames(run: Run, state: Row, replica: int) -> Iterator[Row]:
         raise ValueError(f"No frames in replica {replica}")
 
 
-def sample(run: Run) -> Row:
+def generate(run: Run, submit: bool, poll: float) -> None:
+    """Resume existing jobs before considering a replacement array."""
+    if not run.complete("solvation"):
+        raise ValueError("Run prepare before sample")
+    run.cfg.sampling.schedule()
+    scheduled = run.out / "workflow"
+    with exclusive(scheduled / "sampling.lock"):
+        prior = sorted(scheduled.glob("sampling-*/submission.json"))
+        for receipt in prior:
+            wait_for_array(receipt.parent, poll)
+        seeds = [
+            s for s in run.cfg.sampling.seeds if not run.complete(f"simulation_{s}")
+        ]
+        if not submit:
+            for seed in seeds:
+                simulate(run, seed)
+        elif seeds:
+            commands = [
+                ["python", "-m", "protein_polar.simulate", str(run.out), str(seed)]
+                for seed in seeds
+            ]
+            name = f"sampling-{len(prior)}"
+            batch(run, name, commands, True)
+            wait_for_array(batch_path(run, name, commands), poll)
+            if not all(run.complete(f"simulation_{s}") for s in seeds):
+                raise ValueError(
+                    "Incomplete Slurm replicas. Inspect logs and resume sample"
+                )
+
+
+def sample(run: Run, *, submit: bool = False, poll: float = 30) -> Row:
     """Resume import only for previously verified, complete replicas."""
+    if run.cfg.source:
+        generate(run, submit, poll)
+    elif submit:
+        raise ValueError("Prepared DCDs need no submission")
     state = prepared(run)
     counts = {}
     for replica in run.cfg.sampling.seeds:
@@ -73,4 +109,6 @@ def sample(run: Run) -> Row:
                 count = sum(1 for _ in stream)
             save(done, {"count": count, "sha256": checksum(path)})
         counts[str(replica)] = read(done)["count"]
+        if run.cfg.source and counts[str(replica)] != run.cfg.sampling.schedule()[1]:
+            raise ValueError("Imported frame count differs from the simulated schedule")
     return {"frames": counts, "length_unit": "angstrom"}

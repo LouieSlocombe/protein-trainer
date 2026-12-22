@@ -1,10 +1,12 @@
 """Atomic artifacts and stable, content-derived identifiers."""
 
+import fcntl
 import hashlib
 import json
 import os
 import platform
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
@@ -182,3 +184,15 @@ class Run:
                 },
             },
         )
+
+
+@contextmanager
+def exclusive(path: Path) -> Iterator[None]:
+    """Release a writer lock automatically even after process termination."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f"Worker already active for {path}") from error
+        yield

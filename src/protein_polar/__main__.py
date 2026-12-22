@@ -5,8 +5,9 @@ import json
 import os
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import redirect_stdout
+from functools import partial
 from pathlib import Path
 
 import yaml
@@ -65,6 +66,7 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--version", action="version", version=__version__)
     cli.add_argument("--expand", action="store_true", help="Expand past the preflight")
     cli.add_argument("--budget-core-hours", type=float)
+    cli.add_argument("--poll-seconds", type=float, default=30.0)
     cli.add_argument("--round", type=int, default=0)
     cli.add_argument(
         "--submit", action="store_true", help="Explicitly submit this batch to Slurm"
@@ -141,6 +143,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         return plan(run, args)
     if args.submit and args.stage not in {
         "label",
+        "sample",
         "fit",
         "benchmark",
         "export",
@@ -153,10 +156,10 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         ingest(run)
     else:
         run.initialize()
-    local = {
+    local: dict[str, Callable[[Run], Row]] = {
         "prepare": solvate if run.cfg.source else prepare,
         "repair": repair,
-        "sample": sample,
+        "sample": partial(sample, submit=args.submit, poll=args.poll_seconds),
         "fragment": fragment,
         "select": select,
         "collect": collect,
