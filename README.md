@@ -35,3 +35,18 @@ bonded indices forming a rotation axis, moving core atoms and a small nonzero
 angle in degrees. The protected list pairs zero-based residue indices that
 must stay together. The bundled Gly–Ser–Gly, water and sodium coordinates are
 synthetic software fixtures and have no experimental interpretation.
+
+## Import and selection
+
+Run `prepare`, `sample`, `fragment` and `select` in order with the same
+configuration, seed and run directory. Here `sample` imports existing DCDs.
+It checks the box and atom count, stores length in Å and resumes by verified
+replica. Fragments use the first radius and first strictly larger shell.
+Use `segment` for contiguous backbone neighbours or `contact` for spatial
+contacts. Define rotations that preserve bonds, and inspect the proposed cuts,
+formal charges, conformations and masks before sending calculations.
+
+The class quotas apply independently per replica. The selector fits scaling
+on training candidates and records its seeded random comparator in
+`selection/audit.jsonl`. Examine `fragments/rejected.jsonl` for failed cuts
+or insufficient shells. Cross-split duplicates stop selection.

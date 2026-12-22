@@ -9,7 +9,10 @@ from pathlib import Path
 import yaml
 
 from . import __version__
+from .fragment import fragment
 from .prepare import prepare
+from .sample import sample
+from .select import select
 from .storage import Row, Run
 
 STAGES = {
@@ -71,6 +74,10 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
     run.initialize()
     if args.stage == "prepare":
         return prepare(run)
+    if args.stage in {"sample", "fragment", "select"}:
+        return {"sample": sample, "fragment": fragment, "select": select}[args.stage](
+            run
+        )
     raise ValueError(f"Stage {args.stage} has no runner yet")
 
 
