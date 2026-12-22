@@ -10,6 +10,16 @@ conditions:
   pressure_bar: 1.0
   preparation_pH: 7.0
   added_salt_M: 0.15
+preparation:
+  protein_xml: amber19/protein.ff19SB.xml
+  retain_waters: true
+solvent:
+  water_xml: amber19/opc.xml
+  padding_nm: 1.2
+  cutoff_nm: 1.0
+  neutralize: true
+  positive_ion: Na+
+  negative_ion: Cl-
 sampling:
   trajectory: inputs/replica_{replica}.dcd
   first_time_ps: 10

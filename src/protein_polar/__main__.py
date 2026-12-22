@@ -25,6 +25,7 @@ from .prepare import prepare
 from .repair import repair
 from .sample import sample
 from .select import select
+from .solvate import solvate
 from .source import ingest, location
 from .storage import Row, Run
 from .validate import validate
@@ -153,7 +154,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
     else:
         run.initialize()
     local = {
-        "prepare": prepare,
+        "prepare": solvate if run.cfg.source else prepare,
         "repair": repair,
         "sample": sample,
         "fragment": fragment,

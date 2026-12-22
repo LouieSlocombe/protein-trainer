@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from protein_polar.config import Source
 from protein_polar.fragment import fragment
 from protein_polar.prepare import prepare
 from protein_polar.sample import sample
@@ -19,4 +20,11 @@ def pool(run: Run) -> Run:
     run.initialize()
     for stage in (prepare, sample, fragment, select):
         stage(run)
+    return run
+
+
+@pytest.fixture
+def raw(tmp_path: Path) -> Run:
+    run = Run.open(Path("config/protein.yaml"), tmp_path / "work", 101)
+    run.set_source(Source(file="tests/fixtures/peptide.pdb"))
     return run

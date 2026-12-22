@@ -43,7 +43,7 @@ class State(Schema):
     groups: list[Group] = Field(min_length=1)
     virtual_sites: list[NonNegativeInt]
     protected: list[list[NonNegativeInt]]
-    sites: list[Site] = Field(min_length=1)
+    sites: list[Site] = Field(default_factory=list)
 
 
 def electrons(elements: list[str], charge: int, spin: int) -> int:

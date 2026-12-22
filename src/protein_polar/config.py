@@ -173,6 +173,17 @@ class Preparation(Schema):
     protein_xml: str = "amber19/protein.ff19SB.xml"
 
 
+class Solvent(Schema):
+    """Amber solvent settings and explicit minimum-image cutoff."""
+
+    padding_nm: PositiveFloat = 1.2
+    cutoff_nm: PositiveFloat = 1.0
+    water_xml: Literal["amber19/opc.xml", "amber19/tip3p.xml"] = "amber19/opc.xml"
+    positive_ion: Literal["Na+", "K+", "Li+", "Rb+", "Cs+"] = "Na+"
+    negative_ion: Literal["Cl-", "Br-", "F-", "I-"] = "Cl-"
+    neutralize: bool = True
+
+
 class Experiment(Schema):
     """Configuration shared by local stages and cluster jobs."""
 
@@ -186,6 +197,7 @@ class Experiment(Schema):
     primary_observable: Literal["fragment_energies_and_core_forces"]
     conditions: Conditions
     preparation: Preparation = Field(default_factory=Preparation)
+    solvent: Solvent = Field(default_factory=Solvent)
     sampling: Sampling
     fragments: Fragments
     reference: Reference
