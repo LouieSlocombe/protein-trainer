@@ -36,8 +36,16 @@ dependencies = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.data-files]
+"share/protein-polar/config" = ["config/demo.yaml"]
+"share/protein-polar/tests/fixtures" = [
+  "tests/fixtures/state.yaml",
+  "tests/fixtures/topology.pdb",
+  "tests/fixtures/replica_*.dcd",
+]
+
 [project.scripts]
-protein-polar = "protein_polar.__main__:main"
+protein-polar = "protein_polar.__main__:cli"
 
 [project.urls]
 Homepage = "https://github.com/LouieSlocombe/protein-trainer"

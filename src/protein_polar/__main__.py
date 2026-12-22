@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections.abc import Sequence
+from contextlib import redirect_stdout
 from pathlib import Path
 
 import yaml
@@ -22,6 +24,7 @@ from .prepare import prepare
 from .sample import sample
 from .select import select
 from .storage import Row, Run
+from .validate import validate
 
 STAGES = {
     "prepare": ("inputs", "system/state.json"),
@@ -73,21 +76,34 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
-def plan(run: Run, stage: str) -> Row:
+def plan(run: Run, args: argparse.Namespace) -> Row:
     """Describe work without creating artifacts or loading trajectory data."""
+    stage = args.stage
     dependency, output = STAGES[stage]
+    preflight = min(
+        12,
+        len(run.cfg.sampling.split_by_replica["train"])
+        * run.cfg.fragments.pilot_families_per_replica
+        * 4,
+    )
+    target = run.cfg.labels if args.expand else preflight
+    estimates = {
+        "label": run.cfg.exploration.labels_per_round if args.round else target,
+        "fit": len(run.cfg.fit.member_seeds) if args.committee else 1,
+        "benchmark": int(not args.predictions),
+        "export": 1,
+        "explore": 0 if args.acquire else len(args.members),
+    }
+
     return {
         "stage": stage,
         "depends_on": dependency,
         "seed": run.seed,
         "inputs": {name: str(path) for name, path in run.inputs.items()},
         "missing": [key for key, path in run.inputs.items() if not path.is_file()],
-        "preflight_jobs": min(
-            12,
-            len(run.cfg.sampling.split_by_replica["train"])
-            * run.cfg.fragments.pilot_families_per_replica
-            * 4,
-        ),
+        "preflight_jobs": preflight,
+        "estimated_stage_jobs": estimates.get(stage, 0),
+        "submit": False,
         "pilot_jobs": run.cfg.labels,
         "labels_by_split": {
             k: len(v) * run.cfg.fragments.pilot_families_per_replica * 4
@@ -99,8 +115,10 @@ def plan(run: Run, stage: str) -> Row:
 
 def execute(run: Run, args: argparse.Namespace) -> Row:
     """Dispatch a stage after validating immutable run inputs."""
+    if run.seed < 0:
+        raise ValueError("Seed must be nonnegative")
     if args.dry_run:
-        return plan(run, args.stage)
+        return plan(run, args)
     if args.submit and args.stage not in {
         "label",
         "fit",
@@ -117,6 +135,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         "select": select,
         "collect": collect,
         "demo": demo,
+        "validate": validate,
     }
     if args.stage in local:
         return local[args.stage](run)
@@ -160,7 +179,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         return explore(
             run, args.round, args.members, acquiring=args.acquire, submit=args.submit
         )
-    raise ValueError(f"Stage {args.stage} has no runner yet")
+    raise ValueError(f"Unknown stage {args.stage}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -169,14 +188,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     demo = args.stage == "demo"
     config = args.config or Path("config/demo.yaml" if demo else "config/protein.yaml")
     out = args.run_dir or Path("work/demo" if demo else "work/pilot")
+    if demo and not args.config and not config.is_file():
+        config = Path(sys.prefix) / "share/protein-polar/config/demo.yaml"
+        out = out.resolve()
     try:
         run = Run.open(config, out, args.seed)
         print(json.dumps(execute(run, args), indent=2, allow_nan=False))
-    except (OSError, ValueError, yaml.YAMLError) as error:
+    except (OSError, ValueError, KeyError, yaml.YAMLError) as error:
         print(f"protein-polar: {error}", file=sys.stderr)
         return 1
     return 0
 
 
+def cli() -> int:
+    """Keep native DCD diagnostics off the JSON stream in the CLI process."""
+    # MDTraj writes buffered C printf diagnostics even after Python has exited.
+    # Reserve the original stream for Python and leave fd 1 on stderr until exit.
+    with os.fdopen(os.dup(1), "w") as output, redirect_stdout(output):
+        os.dup2(2, 1)
+        return main()
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(cli())

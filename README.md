@@ -10,8 +10,11 @@ conda env create -f build_tools/environment.yml
 conda activate protein-polar
 python -m pip install --no-build-isolation --no-deps -e .
 protein-polar label --config config/protein.yaml --run-dir work/pilot --dry-run
-python -m protein_polar prepare --config config/demo.yaml --run-dir work/demo
+protein-polar demo
 ```
+
+Open [the demo report](work/demo/reports/decision.md) after running the example.
+The bundled peptide uses five DCDs and produces twenty synthetic labels.
 
 All paths are relative to the directory containing `config/` unless absolute.
 A dry run prints the resolved inputs, missing files, dependency, counts and
@@ -148,3 +151,19 @@ labelling. Four labels travel together. The default 25 families alternate
 F0 and refit on cumulative data after each round. The configured round
 limit forces a review. Generating new trajectories requires a separate
 sampling campaign and a new immutable run directory.
+
+## Development review
+
+After benchmarking F0 and any candidates, run `protein-polar validate`.
+The report at `work/pilot/reports/decision.md` summarizes validation errors.
+`reports/metrics.json` includes per-class statistics and paired 95% bootstrap
+intervals from 2,000 resamples of source frames. Families from the same frame
+stay together. One frame gives no interval, and adjacent frames can remain
+correlated. Stale results are excluded until rebenchmarked. No stage chooses
+a model for deployment or evaluates blind data.
+
+The default pilot aims for gap and shift MAE below 0.5 kcal/mol and core
+force component MAE below 0.05 eV/Å. Edit these values before creating a run.
+The development configuration has a project-wide 85% coverage threshold
+including branches. See [the follow-up checklist](FOLLOW_UP.md) for
+hardware validation and work deliberately left outside the CPU example.

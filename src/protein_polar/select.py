@@ -107,10 +107,16 @@ def select(run: Run) -> Row:
             if r["split"] == "train" and r["fragment_class"] in run.cfg.fragments.quotas
         ),
     )
+    chosen = {r["family_id"] for r in selected}
+    unique = {id(r) for r in pool}
     save_rows(
         output / "audit.jsonl",
         (
-            {**r, "selected": r in selected, "duplicate": r not in pool}
+            {
+                **r,
+                "selected": r["family_id"] in chosen and id(r) in unique,
+                "duplicate": id(r) not in unique,
+            }
             for r in candidates
         ),
     )

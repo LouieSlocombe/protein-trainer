@@ -120,11 +120,15 @@ class Run:
                 "configuration": settings,
                 "python": platform.python_version(),
                 "revision": os.getenv("PROTEIN_POLAR_REVISION"),
+                "source_hash": digest(
+                    {p.name: checksum(p) for p in Path(__file__).parent.glob("*.py")}
+                ),
                 "versions": {
                     p: version(p)
                     for p in (
                         "protein-polar",
                         "numpy",
+                        "scipy",
                         "ase",
                         "openmm",
                         "mdtraj",

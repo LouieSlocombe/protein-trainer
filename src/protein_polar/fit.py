@@ -15,6 +15,8 @@ from .workflow import batch
 
 def replay_data(run: Run, path: Path, protocol: str) -> list[Row]:
     """Check replay provenance, physical units and exclusion tokens."""
+    if (run.root / path).resolve().is_relative_to(run.out / "reserved"):
+        raise ValueError("Reserved inputs cannot be used for replay")
     blocked = set(read(run.out / "data/exclusions.json")["tokens"])
     replay = []
     for atoms in iread(run.root / path, format="extxyz"):

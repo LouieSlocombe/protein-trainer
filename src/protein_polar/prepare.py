@@ -65,7 +65,11 @@ def verify(state: State, topology: Path) -> Row:
     elements: list[str] = []
     for group, residue in zip(state.groups, top.residues(), strict=True):
         actual = {atom.name: atom.index for atom in residue.atoms()}
-        if group.name != residue.name or group.atoms != actual:
+        if (
+            len(actual) != len(list(residue.atoms()))
+            or group.name != residue.name
+            or group.atoms != actual
+        ):
             raise ValueError(f"Atom map mismatch at residue {residue.index}")
         physical = []
         for atom in residue.atoms():
@@ -112,15 +116,34 @@ def validate_sites(state: State, elements: list[str], bonds: list[list[int]]) ->
     if len({s.name for s in state.sites}) != len(state.sites):
         raise ValueError("Duplicate site name")
     edges = {frozenset(bond) for bond in bonds}
+    bonded = {atom for bond in bonds for atom in bond}
+    ions = {
+        atom
+        for group in state.groups
+        if group.kind == "ion"
+        for atom in group.atoms.values()
+    }
+    if physical - bonded - ions:
+        raise ValueError("Missing connectivity for nonionic atoms")
     for site in state.sites:
         if (
             not set(site.core + site.axis + site.moving) <= physical
+            or len(set(site.core)) != len(site.core)
+            or len(set(site.moving)) != len(site.moving)
             or not set(site.moving) <= set(site.core)
             or frozenset(site.axis) not in edges
             or not site.angle_deg
             or not any(elements[i] != "H" for i in site.core)
         ):
             raise ValueError(f"Invalid physical core or rotation at {site.name}")
+        moving = set(site.moving)
+        if moving.intersection(site.axis):
+            raise ValueError("Exclude the rotation axis from moving atoms")
+        if any(
+            len(edge & moving) == 1 and not edge.intersection(site.axis)
+            for edge in edges
+        ):
+            raise ValueError(f"Rotation at {site.name} would stretch a bond")
 
 
 def prepare(run: Run) -> Row:

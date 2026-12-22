@@ -13,6 +13,7 @@ from .prepare import electrons, prepare
 from .sample import sample
 from .select import select
 from .storage import Row, Run, rows, save, write
+from .validate import validate
 
 
 def harmonic(pos: Array) -> tuple[float, Array]:
@@ -102,4 +103,4 @@ def demo(run: Run) -> Row:
     summary = fixture_batch(run)
     score(run, "F0", mock_predictions(run, 0.03))
     score(run, "F1", mock_predictions(run, 0.01))
-    return {"synthetic": True, "run_dir": str(run.out), **summary}
+    return {"synthetic": True, "run_dir": str(run.out), **summary, **validate(run)}

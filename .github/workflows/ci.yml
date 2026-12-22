@@ -25,8 +25,8 @@ jobs:
           persist-credentials: false
       - name: Create CPU environment
         run: |
-          "$CONDA/bin/conda" env create -f build_tools/environment.yml
-          echo "$CONDA/envs/protein-polar/bin" >> "$GITHUB_PATH"
+          "$CONDA/bin/conda" env create --prefix "$RUNNER_TEMP/protein-polar" -f build_tools/environment.yml
+          echo "$RUNNER_TEMP/protein-polar/bin" >> "$GITHUB_PATH"
       - name: Test and check the source tree
         run: |
           python -m pip install --no-deps --no-build-isolation -e .
@@ -38,6 +38,6 @@ jobs:
         run: |
           python -m build --no-isolation
           python -m pip install --no-deps --force-reinstall dist/*.whl
-          protein-polar --help
+          (cd "$RUNNER_TEMP" && protein-polar demo --run-dir wheel-demo)
           python -m pip install --no-deps --no-build-isolation --force-reinstall dist/*.tar.gz
           python -m protein_polar --help

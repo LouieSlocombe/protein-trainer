@@ -30,8 +30,8 @@ jobs:
 
       - name: Create CPU environment
         run: |
-          "$CONDA/bin/conda" env create -f build_tools/environment.yml
-          echo "$CONDA/envs/protein-polar/bin" >> "$GITHUB_PATH"
+          "$CONDA/bin/conda" env create --prefix "$RUNNER_TEMP/protein-polar" -f build_tools/environment.yml
+          echo "$RUNNER_TEMP/protein-polar/bin" >> "$GITHUB_PATH"
 
       - name: Check the tag matches the project version
         run: |

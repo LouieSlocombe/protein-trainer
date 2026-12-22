@@ -97,6 +97,7 @@ def errors(group: list[Row], pred: dict[str, Row]) -> Row:
     change = [shifts["large", v] - shifts["small", v] for v in ("A", "B")]
     return {
         "family_id": group[0]["family_id"],
+        "frame_id": group[0]["frame_id"],
         "fragment_class": group[0]["fragment_class"],
         "split": group[0]["split"],
         "gaps": gaps,
@@ -135,6 +136,7 @@ def score(run: Run, model: str, predictions: list[Row]) -> Row:
         "fixture": run.cfg.fixture,
         "data_hash": digest(records),
         "prediction_hash": digest(predictions),
+        "errors_hash": digest(residuals),
     }
     for split in ("train", "validation"):
         data = [r for r in residuals if r["split"] == split]
@@ -161,7 +163,10 @@ def benchmark(
     if predictions:
         if submit:
             raise ValueError("Cannot submit an imported prediction file")
-        return score(run, model, list(rows(run.root / predictions)))
+        path = (run.root / predictions).resolve()
+        if path.is_relative_to(run.out / "reserved"):
+            raise ValueError("Reserved inputs are not development predictions")
+        return score(run, model, list(rows(path)))
     records = development(run)
     if not checkpoint and model not in ("F0", "F0-L"):
         raise ValueError("Refined predictions require --checkpoint")
@@ -178,4 +183,4 @@ def benchmark(
     }
     save(dest / "inference.json", request)
     command = ["python", "-m", "protein_polar.inference", str(run.out), model]
-    return batch(run, f"predict_{model}", [command], submit)
+    return batch(run, f"predict_{model}_{digest(request)[:12]}", [command], submit)
