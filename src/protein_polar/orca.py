@@ -70,12 +70,13 @@ def parse_engrad(text: str, job: Row) -> tuple[float, Array]:
 
 def verify_log(text: str, job: Row, energy: float) -> str:
     """Require one matched calculation with explicit convergence and state."""
+    if "NOT CONVERGED" in text or "SCF NOT FULLY CONVERGED" in text:
+        raise ValueError("SCF failed to converge")
     version = re.search(r"Program Version\s+(6\.[\d.]+)", text)
     if (
         not version
         or text.count("ORCA TERMINATED NORMALLY") != 1
         or "SCF CONVERGED" not in text
-        or "NOT CONVERGED" in text
         or PROTOCOL.splitlines()[0] not in text
     ):
         raise ValueError("Unverified ORCA 6 protocol, termination or SCF convergence")
@@ -102,11 +103,15 @@ def parse(job: Row, directory: Path) -> Row:
     status = read(directory / "status.json")
     if status.get("synthetic", False) != job["fixture"]:
         raise ValueError("Fixture status mismatch")
-    if status["exit_code"] or status["job_id"] != job["job_id"]:
-        raise ValueError("Failed ORCA process or mismatched job")
-    if (directory / "geometry.xyz").read_text() != xyz(job) or not (
-        directory / "orca.inp"
-    ).read_text().endswith(render(job)):
+    if status["job_id"] != job["job_id"]:
+        raise ValueError("Mismatched job")
+    if status["exit_code"]:
+        raise ValueError(
+            status.get("reason", f"Failed ORCA process ({status['exit_code']})")
+        )
+    actual = (directory / "orca.inp").read_text()
+    clean = re.sub(r"\A%maxcore [1-9]\d*\n(?:%pal nprocs [1-9]\d* end\n)?", "", actual)
+    if (directory / "geometry.xyz").read_text() != xyz(job) or clean != render(job):
         raise ValueError("Archived input mismatch")
     out = directory / "orca.out"
     grad = directory / "orca.engrad"

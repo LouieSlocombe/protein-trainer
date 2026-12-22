@@ -1,0 +1,195 @@
+"""Reconcile ORCA workers, enforce pilot gates and collect verified results."""
+
+import shutil
+import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
+
+from .collect import collect, inspect_job
+from .label import attempt_number, jobs, label, preflight
+from .storage import Row, Run, encode, exclusive, read, rows, save
+from .workflow import resources, run_orca, wait_for_array
+
+
+@dataclass(frozen=True)
+class Executor:
+    """Runtime options outside the scientific configuration."""
+
+    submit: bool = False
+    workers: int = 1
+    poll: float = 30.0
+
+    def check(self, run: Run) -> None:
+        """Fail early on fixture execution and unavailable executors."""
+        if run.cfg.fixture:
+            raise ValueError("Fixture jobs cannot be executed")
+        if not 0 < self.poll < 86400:
+            raise ValueError("Invalid polling interval")
+        if self.submit:
+            if self.workers != 1:
+                raise ValueError("--workers applies only to local execution")
+            for tool in ("sbatch", "squeue", "sacct"):
+                if not shutil.which(tool):
+                    raise ValueError(f"Slurm command unavailable: {tool}")
+        # Each array task repeats allocation and scratch checks on its own node.
+        resources(self.workers)
+
+
+def interrupted(directory: Path, index: int, reason: str) -> None:
+    """Archive lost attempts only when no worker or direct child owns the lock."""
+    with exclusive(directory / "worker.lock"):
+        attempt = directory / f"attempt_{index:02d}"
+        attempt.mkdir(exist_ok=True)
+        path = attempt / "status.json"
+        if not path.exists():
+            save(
+                path,
+                {
+                    "job_id": directory.name,
+                    "exit_code": -1,
+                    "elapsed_s": 0.0,
+                    "cores": 0,
+                    "timing_unknown": True,
+                    "reason": reason,
+                    "retryable": reason
+                    not in {"OUT_OF_MEMORY", "CANCELLED", "TIMEOUT"},
+                },
+            )
+
+
+def reconcile(run: Run, poll: float) -> None:
+    """Revisit every prior ORCA array even if only part of a wave was submitted."""
+    for folder in sorted((run.out / "workflow").glob("orca_*")):
+        if not (folder / "submission.json").exists():
+            if (folder / "submitting.json").exists():
+                raise ValueError(
+                    f"Unconfirmed Slurm submission in {folder}. Inspect the queue"
+                )
+            continue
+        result = wait_for_array(folder, poll)
+        number = result["slurm_id"].split(";")[0]
+        for i, command in enumerate(read(folder / "commands.json")["commands"]):
+            directory = Path(command[-2])
+            if (
+                directory.parent != run.out / "qm"
+                or not (directory / "orca.inp").is_file()
+            ):
+                raise ValueError("Unexpected Slurm job directory")
+            state = result["states"][f"{number}_{i}"]
+            index = int(command[-1])
+            if not (directory / f"attempt_{index:02d}/status.json").exists():
+                reason = "Missing Slurm output" if state == "COMPLETED" else state
+                interrupted(directory, index, reason)
+
+
+def recover(run: Run, work: list[Row]) -> None:
+    """Account for local launchers lost between starting and archiving."""
+    for job in work:
+        directory = run.out / "qm" / job["job_id"]
+        for path in directory.glob("attempt_*"):
+            if not (path / "status.json").exists():
+                interrupted(
+                    directory, int(path.name.split("_")[1]), "Interrupted ORCA worker"
+                )
+
+
+def progress(run: Run, states: dict[str, str], cost: Row | None = None) -> None:
+    """Save a resumable summary without exposing any blind labels."""
+    counts = dict(Counter(states.values()))
+    save(run.out / "qm/progress.json", {"counts": counts, "jobs": states, "cost": cost})
+    print(encode({"orca": counts, "cost": cost}), file=sys.stderr, flush=True)
+
+
+def status(run: Run, job: Row) -> str:
+    """Separate transient failures from quarantined or accepted output."""
+    result = inspect_job(run, job, [])
+    if result["status"] == "accepted":
+        return "completed"
+    if result["status"] == "pending":
+        return "pending"
+    return "failed" if attempt_number(run, job) is not None else "quarantined"
+
+
+def local(
+    run: Run, tasks: list[tuple[Row, int]], workers: int, states: dict[str, str]
+) -> None:
+    """Limit simultaneous processes and publish progress as each task finishes."""
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = {
+            pool.submit(run_orca, run.out / "qm" / j["job_id"], n): j for j, n in tasks
+        }
+        for task, job in pending.items():
+            if task.running():
+                states[job["job_id"]] = "running"
+        progress(run, states)
+        for future in as_completed(pending):
+            item = pending[future]
+            try:
+                future.result()
+            except ValueError:
+                if not list(
+                    (run.out / "qm" / item["job_id"]).glob("attempt_*/status.json")
+                ):
+                    raise
+            states[item["job_id"]] = status(run, item)
+            for task, job in pending.items():
+                if task.running():
+                    states[job["job_id"]] = "running"
+            progress(run, states)
+
+
+def wave(
+    run: Run, executor: Executor, *, expand: bool, budget: float | None, round_id: int
+) -> Row:
+    """Retry eligible attempts only, keeping failed archives in the cost estimate."""
+    manifest = run.out / f"qm/round_{round_id:02d}.jsonl"
+    for _ in range(run.cfg.reference.max_retries + 2):
+        label(run, expand=expand, budget=budget, round_id=round_id)
+        work = list(rows(manifest))
+        states = {j["job_id"]: status(run, j) for j in work}
+        tasks = [(j, n) for j in work if (n := attempt_number(run, j)) is not None]
+        progress(run, states)
+        if tasks:
+            if executor.submit:
+                label(run, expand=expand, budget=budget, round_id=round_id, submit=True)
+                reconcile(run, executor.poll)
+            else:
+                local(run, tasks, executor.workers, states)
+        result = collect(run)
+        states = {j["job_id"]: status(run, j) for j in work}
+        progress(run, states, result["cost"])
+        if set(states.values()) == {"completed"}:
+            return result
+        if "failed" not in states.values():
+            break
+    raise ValueError(
+        f"Incomplete reference jobs. Inspect {run.out / 'qm/quarantine.jsonl'}"
+    )
+
+
+def execute_labels(
+    run: Run,
+    executor: Executor,
+    *,
+    expand: bool = False,
+    budget: float | None = None,
+    round_id: int = 0,
+) -> Row:
+    """Finish preflight before considering an explicitly budgeted pilot expansion."""
+    executor.check(run)
+    with exclusive(run.out / "workflow/orca.lock"):
+        reconcile(run, executor.poll)
+        work = jobs(run, round_id)
+        recover(run, work)
+        manifest = run.out / "qm/round_00.jsonl"
+        expanded = False
+        if manifest.exists():
+            collect(run)
+            expanded = not round_id and len(list(rows(manifest))) > len(preflight(work))
+        if not round_id and not expanded:
+            result = wave(run, executor, expand=False, budget=None, round_id=0)
+            if not expand:
+                return result
+        return wave(run, executor, expand=expand, budget=budget, round_id=round_id)

@@ -2,6 +2,7 @@
 
 import math
 from collections import defaultdict
+from pathlib import Path
 
 from .fragment import samples
 from .orca import PROTOCOL, parse, render, xyz
@@ -61,6 +62,27 @@ def preflight(work: list[Row]) -> list[Row]:
     return [j for j in train if j["family_id"] in order[:3]]
 
 
+def retryable(attempt: Path, error: Exception) -> bool:
+    """Retry interrupted, missing or truncated outputs, never a scientific mismatch."""
+    status = read(attempt / "status.json")
+    if status.get("exit_code"):
+        out = attempt / "orca.out"
+        text = out.read_text(errors="replace").upper() if out.exists() else ""
+        return (
+            not any(
+                reason in text
+                for reason in (
+                    "NOT CONVERGED",
+                    "DID NOT CONVERGE",
+                    "OUT OF MEMORY",
+                    "INPUT ERROR",
+                )
+            )
+            and status.get("retryable", True) is True
+        )
+    return isinstance(error, FileNotFoundError) or "truncated data" in str(error)
+
+
 def attempt_number(run: Run, job: Row) -> int | None:
     """Skip active jobs, verified results and exhausted retry budgets."""
     directory = run.out / "qm" / job["job_id"]
@@ -72,7 +94,9 @@ def attempt_number(run: Run, job: Row) -> int | None:
             return None
         try:
             parse(job, attempt)
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError) as error:
+            if not retryable(attempt, error):
+                return None
             continue
         return None
     return None

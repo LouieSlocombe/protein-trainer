@@ -39,3 +39,23 @@ def smoke(tmp_path: Path) -> Run:
     ingest(run)
     solvate(run)
     return run
+
+
+@pytest.fixture
+def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "standin"
+    path.write_text(
+        "#!/usr/bin/env python3\n" + Path("tests/fixtures/standin.py").read_text()
+    )
+    path.chmod(0o700)
+    monkeypatch.setenv("ORCA_EXE", str(path))
+    for name in (
+        "SLURM_TMPDIR",
+        "SLURM_CPUS_PER_TASK",
+        "SLURM_MEM_PER_CPU",
+        "SLURM_MEM_PER_NODE",
+        "ORCA_NPROCS",
+        "ORCA_MAXCORE_MB",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return path

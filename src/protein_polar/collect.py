@@ -42,6 +42,7 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
     """Preserve all attempts and quarantine failures with specific reasons."""
     directory = run.out / "qm" / job["job_id"]
     total = 0.0
+    unknown = False
     result: Row = {"status": "pending"}
     for attempt in sorted(directory.glob("attempt_*")):
         status = attempt / "status.json"
@@ -49,6 +50,7 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
             break
         try:
             timing = read(status)
+            unknown |= timing.get("timing_unknown", False)
             hours = timing["cores"] * timing["elapsed_s"] / 3600
             if not np.isfinite(hours) or hours < 0:
                 raise ValueError("Invalid core-hours")
@@ -66,7 +68,7 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
                 **data,
             }
             break
-    return {**job, **result, "core_hours": total}
+    return {**job, **result, "core_hours": total, "timing_unknown": unknown}
 
 
 def account(run: Run, results: list[Row]) -> Row:
@@ -90,6 +92,7 @@ def account(run: Run, results: list[Row]) -> Row:
     return {
         "preflight_complete": check <= accepted,
         "pilot_spent_core_hours": elapsed,
+        "jobs_with_unknown_timing": sum(j["timing_unknown"] for j in measured),
         "mean_core_hours": mean,
         "bin_means": rate,
         "forecast_core_hours": elapsed + remaining,

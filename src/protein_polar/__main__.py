@@ -17,6 +17,7 @@ from .benchmark import benchmark
 from .collect import collect
 from .config import Source
 from .demo import demo
+from .execution import Executor, execute_labels
 from .explore import explore
 from .export import export
 from .fit import fit
@@ -69,6 +70,13 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--poll-seconds", type=float, default=30.0)
     cli.add_argument("--round", type=int, default=0)
     cli.add_argument(
+        "--workers", type=int, default=1, help="Maximum concurrent local ORCA processes"
+    )
+    execution = cli.add_mutually_exclusive_group()
+    execution.add_argument(
+        "--execute-local", action="store_true", help="Run and collect local ORCA jobs"
+    )
+    execution.add_argument(
         "--submit", action="store_true", help="Explicitly submit this batch to Slurm"
     )
     cli.add_argument(
@@ -135,12 +143,29 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
     }
 
 
+def reference(run: Run, args: argparse.Namespace) -> Row:
+    """Keep input generation the default until an executor is selected."""
+    if args.submit or args.execute_local:
+        return execute_labels(
+            run,
+            Executor(args.submit, args.workers, args.poll_seconds),
+            expand=args.expand,
+            budget=args.budget_core_hours,
+            round_id=args.round,
+        )
+    return label(
+        run, expand=args.expand, budget=args.budget_core_hours, round_id=args.round
+    )
+
+
 def execute(run: Run, args: argparse.Namespace) -> Row:
     """Dispatch a stage after validating immutable run inputs."""
     if run.seed < 0:
         raise ValueError("Seed must be nonnegative")
     if args.dry_run:
         return plan(run, args)
+    if args.execute_local and args.stage != "label":
+        raise ValueError("--execute-local requires label")
     if args.submit and args.stage not in {
         "label",
         "sample",
@@ -169,13 +194,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
     if args.stage in local:
         return local[args.stage](run)
     if args.stage == "label":
-        return label(
-            run,
-            expand=args.expand,
-            budget=args.budget_core_hours,
-            submit=args.submit,
-            round_id=args.round,
-        )
+        return reference(run, args)
     if any(
         not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
         for name in [args.model, *args.members]

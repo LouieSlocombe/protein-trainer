@@ -60,32 +60,60 @@ or insufficient shells. Cross-split duplicates stop selection.
 an analytical harmonic gradient. These labels, predictions and timings are
 artificial. The demo never launches ORCA, MACE training, GPU jobs or Slurm.
 
-On real inputs, after selection, `protein-polar label` writes ORCA 6 inputs
-for three training families and local and Slurm scripts under `workflow/`
-in the run directory. Paths resolve on the worker and require a shared
-filesystem. Activate the CPU environment, export an absolute `ORCA_EXE` and
-set `ORCA_NPROCS` and `ORCA_MAXCORE_MB` (per process). Use the printed
-`bash /path/to/local.sh` or explicitly request `protein-polar label --submit`
-with your site's `SBATCH_*` variables. Each task uses `SLURM_CPUS_PER_TASK`
-when present. Submission receipts prevent repeat submission of the same batch.
-Do not submit a replacement while earlier jobs are running.
-
-Run `protein-polar collect` to check attempts and write `qm/cost.json`,
-`qm/quarantine.jsonl`, `data/train.xyz` and `data/valid.xyz`. Only complete
-families enter the datasets. Rerun label for bounded retries. Inspect the
-reference protocol, charge, force signs, large forces, numerical convergence,
-cost bins and unmeasured size classes before expanding. The forecast uses
-means per 50 atoms and falls back to the overall mean for missing bins.
-The budget checks projected cost and cannot enforce a scheduler spending cap.
+After selection, `protein-polar label` stages ORCA 6 inputs for three training
+families. It also writes local and Slurm launchers under `workflow/`. Choose one
+executor for automatic execution, retries and collection. For example, in the
+default pilot directory with the Conda environment active, use
 
 ```bash
-protein-polar label --expand --budget-core-hours "$PILOT_CEILING"
-# Review the expanded launchers, then run them locally or add --submit.
-protein-polar collect
+export ORCA_EXE=/absolute/path/to/orca
+export ORCA_NPROCS=1 ORCA_MAXCORE_MB=2000 ORCA_MIN_SCRATCH_MB=100
+protein-polar label --execute-local --workers 1
+# After checking the preflight, set PILOT_CEILING to the approved total core-hours.
+protein-polar label --execute-local --expand --budget-core-hours "$PILOT_CEILING"
 ```
 
-The pilot includes the first 12 accepted jobs. The 48 blind labels and
-their manifest go under `reserved/`. No blind scoring command is provided.
+The worker starts ORCA directly with per-process memory in MB and private
+scratch in `SLURM_TMPDIR` or the system temporary directory. Increase the
+minimum free scratch per job for your system. Size local concurrency for
+available RAM and CPU. On Slurm, replace `--execute-local` with `--submit`,
+use a shared filesystem and set your site's `SBATCH_*` variables. The worker
+uses `ORCA_NPROCS` or, when unset, `SLURM_CPUS_PER_TASK`. Allocate extra memory
+for process overhead. Keep the controller running where `sbatch`, `squeue`,
+`sacct` and ORCA are available. Use `--poll-seconds` for the polling interval.
+
+Repeat the same command after interruption. The controller checks submission
+receipts and finished array tasks before launching more work. If a submission
+has no confirmed job ID, reconcile `workflow/*/submitting.json` with the queue
+before resuming. Review `qm/progress.json`, the raw attempts, `qm/quarantine.jsonl`
+and `qm/cost.json`. Incomplete attempts with no timing are flagged and their
+cost is unknown. An interrupted or truncated job can retry within the configured
+limit. A protocol mismatch, failed SCF or stale coordinates require investigation.
+Use `protein-polar collect` to recheck archived results without launching work.
+
+Only complete families enter `data/train.xyz` and `data/valid.xyz`. The pilot
+includes the first 12 accepted jobs. Explicit expansion stages the other 228
+under the default configuration. The 48 blind labels and their manifest stay
+under `reserved/`. No blind scoring command is provided. The cost forecast
+uses means per 50 atoms and the overall mean for unmeasured bins. Review
+those extrapolations before expansion. The budget checks projected cost and
+cannot enforce a scheduler spending cap.
+
+### Opt-in real ORCA check
+
+On a licensed installation, stage `protein-polar label` and inspect a small
+training family. To run just one calculation, set `JOB` to its absolute
+`qm/<job_id>` directory and run `python -m protein_polar.workflow "$JOB" 0`.
+Use `protein-polar collect` to inspect its parsed record. Check the actual
+ORCA version, echoed method, basis, nonlocal correlation, convergence, charge,
+spin and atom order on that build. Review net force and torque. Keep control
+calculations outside the run archive. In two independent scratch directories,
+copy the archived inputs and perturb one core Cartesian coordinate by
+`+0.001` and `-0.001` Å. Run `"$ORCA_EXE" orca.inp` separately in each.
+Compare `-(E_plus - E_minus) * 27.211386245981 / 0.002` (energies in hartree)
+with the matching `REF_forces` component in eV/Å. Repeat for multiple atoms
+and halve the displacement to check sensitivity. Resolve discrepancies before
+continuing with the preflight.
 
 ## Benchmarks and training
 

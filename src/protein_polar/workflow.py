@@ -5,10 +5,10 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from time import monotonic, sleep
 
-from .storage import Row, Run, digest, read, save, write
+from .storage import Row, Run, digest, exclusive, read, save, write
 
 
 def batch_path(run: Run, name: str, commands: list[list[str]]) -> Path:
@@ -42,9 +42,14 @@ def batch(run: Run, name: str, commands: list[list[str]], submit: bool) -> Row:
         pending = folder / "submitting.json"
         if pending.exists():
             raise ValueError(f"Unconfirmed submission. Check the queue and {pending}")
+        save(folder / "commands.json", {"commands": commands})
         save(pending, result)
         cmd = ["sbatch", "--parsable", f"--array=0-{len(lines) - 1}", str(slurm)]
-        answer = subprocess.run(cmd, capture_output=True, text=True, check=False)  # noqa: S603
+        try:
+            answer = subprocess.run(cmd, capture_output=True, text=True, check=False)  # noqa: S603
+        except OSError:
+            pending.unlink()
+            raise
         if answer.returncode:
             pending.unlink()
             raise ValueError(f"sbatch failed: {answer.stderr.strip()}")
@@ -57,6 +62,12 @@ def batch(run: Run, name: str, commands: list[list[str]], submit: bool) -> Row:
 def scheduler(command: list[str]) -> str:
     """Require positive scheduler feedback before changing an existing allocation."""
     result = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
+    if (
+        result.returncode
+        and command[0] == "squeue"
+        and "Invalid job id" in result.stderr
+    ):
+        return ""
     if result.returncode:
         raise ValueError(f"{command[0]} failed: {result.stderr.strip()}")
     return str(result.stdout).strip()
@@ -98,26 +109,53 @@ def wait_for_array(folder: Path, poll: float) -> Row:
     return result
 
 
-def run_orca(job_dir: Path, attempt: int) -> None:
-    """Launch a single ORCA process in private scratch and archive each attempt."""
-    exe = Path(os.environ["ORCA_EXE"])
-    if not exe.is_absolute() or not exe.is_file():
+def resources(workers: int = 1) -> tuple[Path, int, int, Path]:
+    """Check the local allocation and writable scratch before starting any jobs."""
+    exe = Path(os.getenv("ORCA_EXE", ""))
+    if not exe.is_absolute() or not exe.is_file() or not os.access(exe, os.X_OK):
         raise ValueError("Set ORCA_EXE to an absolute executable path")
-    cores = int(os.getenv("SLURM_CPUS_PER_TASK", os.getenv("ORCA_NPROCS", "1")))
+    cores = int(os.getenv("ORCA_NPROCS", os.getenv("SLURM_CPUS_PER_TASK", "1")))
     memory = int(os.getenv("ORCA_MAXCORE_MB", "2000"))
-    if min(cores, memory) < 1 or memory > int(
-        os.getenv("SLURM_MEM_PER_CPU", str(memory))
+    available = int(os.getenv("SLURM_CPUS_PER_TASK", str(os.cpu_count() or 1)))
+    memory_limit = int(os.getenv("SLURM_MEM_PER_CPU", str(memory)))
+    node_limit = int(os.getenv("SLURM_MEM_PER_NODE", str(memory * cores * workers)))
+    if (
+        min(cores, workers, memory) < 1
+        or cores * workers > available
+        or memory > memory_limit
+        or memory * cores * workers > node_limit
     ):
         raise ValueError("Invalid ORCA resources for allocation")
+    scratch = Path(os.getenv("SLURM_TMPDIR", gettempdir()))
+    required = int(os.getenv("ORCA_MIN_SCRATCH_MB", "100"))
+    if (
+        not scratch.is_dir()
+        or not os.access(scratch, os.W_OK)
+        or required < 1
+        or shutil.disk_usage(scratch).free < workers * required * 1024**2
+    ):
+        raise ValueError("Insufficient writable ORCA scratch space")
+    return exe, cores, memory, scratch
+
+
+def run_orca(job_dir: Path, attempt: int) -> None:
+    """Hold the worker lock in both the launcher and its direct child."""
+    with exclusive(job_dir / "worker.lock") as lock:
+        launch(job_dir, attempt, lock)
+
+
+def launch(job_dir: Path, attempt: int, lock: int) -> None:
+    """Launch a single ORCA process in private scratch and archive each attempt."""
+    exe, cores, memory, scratch = resources()
     directory = job_dir / f"attempt_{attempt:02d}"
     directory.mkdir()
-    resources = f"%maxcore {memory}\n"
+    header = f"%maxcore {memory}\n"
     if cores > 1:
-        resources += f"%pal nprocs {cores} end\n"
-    with TemporaryDirectory(dir=os.getenv("SLURM_TMPDIR")) as tmp:
+        header += f"%pal nprocs {cores} end\n"
+    with TemporaryDirectory(dir=scratch) as tmp:
         work = Path(tmp)
         shutil.copyfile(job_dir / "geometry.xyz", work / "geometry.xyz")
-        write(work / "orca.inp", [resources, (job_dir / "orca.inp").read_text()])
+        write(work / "orca.inp", [header, (job_dir / "orca.inp").read_text()])
         start = monotonic()
         code = -1
         try:
@@ -125,6 +163,7 @@ def run_orca(job_dir: Path, attempt: int) -> None:
                 code = subprocess.run(  # noqa: S603
                     [str(exe), "orca.inp"],
                     cwd=work,
+                    pass_fds=(lock,),
                     stdout=out,
                     stderr=subprocess.STDOUT,
                     check=False,
