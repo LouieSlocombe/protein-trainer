@@ -22,6 +22,7 @@ from .fit import fit
 from .fragment import fragment
 from .label import label
 from .prepare import prepare
+from .repair import repair
 from .sample import sample
 from .select import select
 from .source import ingest, location
@@ -30,6 +31,7 @@ from .validate import validate
 
 STAGES = {
     "source": ("structure", "source/selected.cif"),
+    "repair": ("source", "system/protein.cif"),
     "prepare": ("inputs", "system/state.json"),
     "sample": ("prepare", "trajectories/"),
     "fragment": ("sample", "fragments/index.jsonl"),
@@ -152,6 +154,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         run.initialize()
     local = {
         "prepare": prepare,
+        "repair": repair,
         "sample": sample,
         "fragment": fragment,
         "select": select,

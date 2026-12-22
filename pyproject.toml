@@ -29,6 +29,7 @@ dependencies = [
   "numpy>=2.3",
   "scipy>=1.15",
   "openmm>=8.4",
+  "pdbfixer>=1.12,<2",
   "mdtraj>=1.11",
   "pydantic>=2.12",
   "pyyaml>=6.0",
@@ -161,5 +162,5 @@ max-branches = 15
 max-returns = 8
 
 [[tool.mypy.overrides]]
-module = ["openmm.*", "mdtraj.*", "ase.*", "scipy.*", "mace.*", "turbomace.*"]
+module = ["pdbfixer.*","openmm.*", "mdtraj.*", "ase.*", "scipy.*", "mace.*", "turbomace.*"]
 ignore_missing_imports = true

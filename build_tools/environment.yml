@@ -24,3 +24,4 @@ dependencies:
   # Conda-forge OpenMM can resolve CUDA and ROCm libraries on CPU hosts.
   - pip:
       - openmm>=8.4,<9
+      - pdbfixer>=1.12,<2

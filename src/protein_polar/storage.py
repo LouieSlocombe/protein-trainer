@@ -174,6 +174,7 @@ class Run:
                         "ase",
                         "openmm",
                         "gemmi",
+                        "pdbfixer",
                         "mdtraj",
                         "pyyaml",
                         "pydantic",

@@ -163,6 +163,16 @@ class Source(Schema):
         return self
 
 
+class Preparation(Schema):
+    """Overrides use chain:residue identifiers including insertion codes."""
+
+    retain_waters: bool = True
+    remove_residues: list[str] = Field(default_factory=list)
+    variants: dict[str, str] = Field(default_factory=dict)
+    altlocs: dict[str, str] = Field(default_factory=dict)
+    protein_xml: str = "amber19/protein.ff19SB.xml"
+
+
 class Experiment(Schema):
     """Configuration shared by local stages and cluster jobs."""
 
@@ -175,6 +185,7 @@ class Experiment(Schema):
     target: Literal["native_state_dynamics"]
     primary_observable: Literal["fragment_energies_and_core_forces"]
     conditions: Conditions
+    preparation: Preparation = Field(default_factory=Preparation)
     sampling: Sampling
     fragments: Fragments
     reference: Reference
