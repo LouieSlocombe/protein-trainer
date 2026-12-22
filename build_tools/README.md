@@ -1,14 +1,20 @@
-# Conda environment
+# CPU development environment
 
-uv is the recommended way to work on this project (see the root `README.md`).
-If you prefer Conda, create and activate the optional environment from the
-repository root, then install the package and its development tools with pip:
+Run these commands from the repository root.
 
 ```bash
 conda env create -f build_tools/environment.yml
-conda activate template-python
-python -m pip install --group dev -e .
+conda activate protein-polar
+python -m pip install --no-build-isolation --no-deps -e .
+ruff check .
+ruff format --check .
+mypy
+pytest
+python -m build --no-isolation
 ```
 
-This path resolves the latest versions allowed by `pyproject.toml` rather than
-the exact versions pinned in `uv.lock`.
+Conda manages the environment. The editable install registers the local package
+and its entry point. Record an exact platform-specific environment for each
+campaign with `conda list --explicit > work/conda-spec.txt` after creating
+`work/`. Check that private channel URLs contain no credentials before sharing.
+Keep ORCA and the GPU software on the machines where they will run.

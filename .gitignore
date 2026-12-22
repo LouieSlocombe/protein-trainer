@@ -40,3 +40,25 @@ htmlcov/
 # Local coding-agent instructions, not part of the repository
 CLAUDE.md
 AGENTS.md
+
+# Run outputs and system-specific inputs
+/work/
+/runs/
+/models/
+/data/
+/qm/
+/trajectories/
+/fragments/
+/rounds/
+/reports/
+/selection/
+/system/
+/inputs/*
+!/inputs/state.example.yaml
+*.model
+*.tmace
+*.chk
+*.dcd
+*.xtc
+*.gbw
+!/tests/fixtures/*.dcd

@@ -1,9 +1,24 @@
-name: template-python
-
+name: protein-polar
 channels:
   - conda-forge
   - nodefaults
-
 dependencies:
-  - python>=3.14
+  - python=3.12
   - pip>=25.1
+  - setuptools>=77
+  - python-build
+  - wheel
+  - numpy>=2.3
+  - pydantic>=2.12
+  - pyyaml>=6.0
+  - ase>=3.26
+  - mdtraj>=1.11
+  - pytest>=9.1
+  - pytest-cov>=7
+  - ruff>=0.16
+  - mypy>=1.19
+  - types-pyyaml
+  - pre-commit
+  # Conda-forge OpenMM can resolve CUDA and ROCm libraries on CPU hosts.
+  - pip:
+      - openmm>=8.4,<9

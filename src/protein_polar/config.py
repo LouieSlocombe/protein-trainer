@@ -1,0 +1,181 @@
+"""Portable, versioned experiment settings and invariants."""
+
+from math import isclose
+from pathlib import Path
+from typing import Annotated, Literal, Self
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeFloat,
+    PositiveFloat,
+    PositiveInt,
+    model_validator,
+)
+
+type Split = Literal["train", "validation", "blind_test"]
+type Category = Literal["backbone", "packing", "contact", "hydration", "target"]
+type Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+
+
+class Schema(BaseModel):
+    """Reject unrecognised settings, nonfinite numbers and ambiguous coercions."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class Conditions(Schema):
+    """Physical conditions of the prepared ensemble."""
+
+    temperature: PositiveFloat = Field(alias="temperature_K")
+    pressure_bar: PositiveFloat
+    ph: float = Field(alias="preparation_pH", ge=0, le=14)
+    salt: NonNegativeFloat = Field(alias="added_salt_M")
+
+
+class Sampling(Schema):
+    """Replicas are assigned before any frames are read."""
+
+    trajectory: str = Field(pattern=r"\{replica\}")
+    first_time_ps: NonNegativeFloat
+    output_stride_ps: PositiveFloat
+    seeds: list[PositiveInt] = Field(min_length=3)
+    split_by_replica: dict[Split, list[PositiveInt]]
+
+    @model_validator(mode="after")
+    def partition(self) -> Self:
+        """Require exactly one assignment per replica and nonempty splits."""
+        values = [r for group in self.split_by_replica.values() for r in group]
+        if (
+            set(self.split_by_replica) != {"train", "validation", "blind_test"}
+            or not all(self.split_by_replica.values())
+            or len(set(self.seeds)) != len(self.seeds)
+            or sorted(values) != sorted(self.seeds)
+        ):
+            raise ValueError("Replica splits must partition all seeds exactly once")
+        return self
+
+    def split(self, replica: int) -> Split:
+        """Look up an input replica, rejecting unassigned frames."""
+        for name, members in self.split_by_replica.items():
+            if replica in members:
+                return name
+        raise ValueError(f"Unknown replica {replica}")
+
+
+class Fragments(Schema):
+    """Select complete four-member families within each replica."""
+
+    radii: list[PositiveFloat] = Field(alias="heavy_atom_cutoffs_A", min_length=2)
+    soft_atom_limit: PositiveInt
+    boundary: Literal["ACE_NME"]
+    pilot_families_per_replica: PositiveInt
+    structures_per_family: Literal[4]
+    quotas: dict[Category, PositiveInt]
+    duplicate_rmsd: NonNegativeFloat = Field(default=0.01, alias="duplicate_rmsd_A")
+
+    @model_validator(mode="after")
+    def check_shells(self) -> Self:
+        """Reject inconsistent shell sizes and class budgets."""
+        if sorted(set(self.radii)) != self.radii:
+            raise ValueError("Shell radii must increase strictly")
+        if sum(self.quotas.values()) != self.pilot_families_per_replica:
+            raise ValueError("Class quotas must sum to pilot_families_per_replica")
+        return self
+
+
+class Reference(Schema):
+    """One fixed reference convention per experiment."""
+
+    engine: Literal["ORCA"]
+    method: Literal["wB97M-V"]
+    basis: Literal["def2-TZVPD"]
+    task: Literal["EnGrad"]
+    max_accepted_pilot_labels: PositiveInt
+    max_retries: int = Field(default=1, ge=0, le=3)
+
+
+class Fit(Schema):
+    """Foundation comparison and reproducible training options."""
+
+    foundation: Name
+    compare_foundation: Name
+    member_seeds: list[PositiveInt] = Field(min_length=2)
+    batch_size: PositiveInt
+    max_epochs: PositiveInt
+    single_head_lr: PositiveFloat
+    replay_lr: PositiveFloat
+    replay_fraction_if_mixed: float = Field(gt=0, lt=1)
+
+
+class Exploration(Schema):
+    """Independent rescoring and whole-family acquisition."""
+
+    labels_per_round: PositiveInt = Field(multiple_of=4)
+    selection_fraction: dict[
+        Literal["disagreement", "diversity", "random"], NonNegativeFloat
+    ]
+    max_rounds_before_review: PositiveInt
+    initial_timestep_fs: PositiveFloat
+    pilot_steps_per_replica: PositiveInt
+    rescore_stride_steps: PositiveInt
+
+    @model_validator(mode="after")
+    def fractions(self) -> Self:
+        """Ensure all acquisition channels have a defined weight."""
+        if set(self.selection_fraction) != {
+            "disagreement",
+            "diversity",
+            "random",
+        } or not isclose(sum(self.selection_fraction.values()), 1):
+            raise ValueError("Three selection fractions must sum to one")
+        return self
+
+
+class Criteria(Schema):
+    """Development thresholds, independent of any deploy decision."""
+
+    gap_mae_kcal_mol: PositiveFloat = 0.5
+    shift_mae_kcal_mol: PositiveFloat = 0.5
+    core_force_mae: PositiveFloat = Field(default=0.05, alias="core_force_mae_eV_A")
+
+
+class Experiment(Schema):
+    """Configuration shared by local stages and cluster jobs."""
+
+    schema_version: Literal[1]
+    project: Name
+    input: str
+    state_file: str
+    state_id: Name
+    target: Literal["native_state_dynamics"]
+    primary_observable: Literal["fragment_energies_and_core_forces"]
+    conditions: Conditions
+    sampling: Sampling
+    fragments: Fragments
+    reference: Reference
+    fit: Fit
+    exploration: Exploration
+    criteria: Criteria = Field(default_factory=Criteria)
+    fixture: bool = False
+
+    @property
+    def labels(self) -> int:
+        """Return the full pilot size, including reserved blind jobs."""
+        return len(self.sampling.seeds) * self.fragments.pilot_families_per_replica * 4
+
+    @model_validator(mode="after")
+    def budgets(self) -> Self:
+        """Enforce cost and committee invariants."""
+        if self.labels > self.reference.max_accepted_pilot_labels:
+            raise ValueError("Pilot exceeds the reference label budget")
+        if len(self.fit.member_seeds) != len(set(self.fit.member_seeds)):
+            raise ValueError("Committee seeds must be distinct")
+        return self
+
+    @classmethod
+    def read(cls, path: Path) -> Self:
+        """Read a complete experiment from YAML."""
+        return cls.model_validate(yaml.safe_load(path.read_text()))

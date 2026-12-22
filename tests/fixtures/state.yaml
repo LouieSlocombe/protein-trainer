@@ -1,0 +1,76 @@
+state_id: peptide_01
+topology_sha256: 763a37a2c197670ac70d9d050acfd60427e981d825f061300259b1a85d0aa113
+charge: 1
+spin: 1
+groups:
+- name: GLY
+  kind: peptide
+  charge: 1
+  atoms:
+    N: 0
+    H: 1
+    H2: 2
+    H3: 3
+    CA: 4
+    HA2: 5
+    HA3: 6
+    C: 7
+    O: 8
+- name: SER
+  kind: peptide
+  charge: 0
+  atoms:
+    N: 9
+    H: 10
+    CA: 11
+    HA: 12
+    CB: 13
+    HB2: 14
+    HB3: 15
+    OG: 16
+    HG: 17
+    C: 18
+    O: 19
+- name: GLY
+  kind: peptide
+  charge: -1
+  atoms:
+    N: 20
+    H: 21
+    CA: 22
+    HA2: 23
+    HA3: 24
+    C: 25
+    O: 26
+    OXT: 27
+- name: HOH
+  kind: water
+  charge: 0
+  atoms:
+    O: 28
+    H1: 29
+    H2: 30
+    M: 31
+- name: NA
+  kind: ion
+  charge: 1
+  atoms:
+    NA: 32
+virtual_sites:
+- 31
+protected: []
+sites:
+- name: ser2
+  category: hydration
+  generator: contact
+  core:
+  - 11
+  - 13
+  - 16
+  - 17
+  axis:
+  - 13
+  - 16
+  moving:
+  - 17
+  angle_deg: 7.0

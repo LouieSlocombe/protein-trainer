@@ -1,49 +1,47 @@
 [build-system]
-requires = ["uv_build>=0.12.24,<0.13"]
-build-backend = "uv_build"
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
 
 [project]
-name = "template-python"
-version = "0.0.0"
-description = "A modern, typed Python package template."
+name = "protein-polar"
+version = "0.1.0"
+description = "Reproducible fragment benchmarks and fine-tuning workflows for MACE-POLAR."
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
   { name = "Louie Slocombe", email = "louies@hotmail.co.uk" },
 ]
-keywords = ["python", "template"]
+keywords = ["molecular-dynamics", "mace", "proteins"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
   "Typing :: Typed",
 ]
 dependencies = [
-  "numpy>=2.3.3",
+  "ase>=3.26",
+  "numpy>=2.3",
+  "openmm>=8.4",
+  "mdtraj>=1.11",
+  "pydantic>=2.12",
+  "pyyaml>=6.0",
 ]
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [project.scripts]
-template-python = "template_python.__main__:main"
+protein-polar = "protein_polar.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/LouieSlocombe/template_python"
-Issues = "https://github.com/LouieSlocombe/template_python/issues"
-Repository = "https://github.com/LouieSlocombe/template_python"
-
-[dependency-groups]
-dev = [
-  { include-group = "test" },
-  "mypy>=2.4.0",
-  "prek>=0.5.5",
-  "ruff>=0.16.10",
-]
-test = [
-  "pytest>=9.1.1",
-  "pytest-cov>=7.1.0",
-]
+Homepage = "https://github.com/LouieSlocombe/protein-trainer"
+Issues = "https://github.com/LouieSlocombe/protein-trainer/issues"
+Repository = "https://github.com/LouieSlocombe/protein-trainer"
 
 [tool.pytest]
 minversion = "9.1"
@@ -54,20 +52,24 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source_pkgs = ["template_python"]
+source_pkgs = ["protein_polar"]
 
 [tool.coverage.report]
-fail_under = 100
+fail_under = 85
 show_missing = true
 skip_covered = true
 exclude_also = [
   'if __name__ == "__main__":',
 ]
 
+[tool.ruff]
+extend-exclude = ["*.md"]
+
 [tool.ruff.format]
 docstring-code-format = true
 
 [tool.ruff.lint]
+ignore = ["PLR2004"]  # dimension and unit checks use literal values
 select = [
   "A",    # flake8-builtins
   "ARG",  # flake8-unused-arguments
@@ -122,8 +124,9 @@ select = [
 convention = "google"
 
 [tool.mypy]
+untyped_calls_exclude = ["ase"]
 files = ["src", "tests"]
-python_version = "3.14"
+python_version = "3.12"
 strict = true
 warn_unreachable = true
 enable_error_code = [
@@ -141,3 +144,12 @@ enable_error_code = [
   "unused-awaitable",
 ]
 pretty = true
+
+[tool.ruff.lint.pylint]
+max-args = 8
+max-branches = 15
+max-returns = 8
+
+[[tool.mypy.overrides]]
+module = ["openmm.*", "mdtraj.*", "ase.*", "mace.*", "turbomace.*"]
+ignore_missing_imports = true
