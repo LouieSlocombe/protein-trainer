@@ -1,6 +1,6 @@
 """Prevent leakage and select whole families within fixed replica quotas."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -84,27 +84,59 @@ def select(run: Run) -> Row:
     candidates = list(rows(run.out / "fragments/index.jsonl"))
     pool = deduplicate(run, candidates)
     output = run.out / "selection"
+    cfg = run.cfg.fragments
+    availability = {}
+    for replica in run.cfg.sampling.seeds:
+        counts = Counter(r["fragment_class"] for r in pool if r["replica"] == replica)
+        availability[str(replica)] = {
+            "available": dict(counts),
+            "shortfall": {
+                k: n - counts[k] for k, n in cfg.quotas.items() if counts[k] < n
+            },
+            "policy": cfg.shortfall,
+        }
+    save(output / "availability.json", availability)
     save(output / "scaling.json", standardize(pool))
     selected: list[Row] = []
     for replica in run.cfg.sampling.seeds:
-        for category, count in run.cfg.fragments.quotas.items():
+        start = len(selected)
+        for category, quota in cfg.quotas.items():
+            count = quota
             local = [
                 r
                 for r in pool
                 if r["replica"] == replica and r["fragment_class"] == category
             ]
             rng = np.random.default_rng([run.seed, replica, len(selected)])
+            if cfg.shortfall == "redistribute":
+                count = min(count, len(local))
+                if not count:
+                    continue
             try:
                 selected.extend(farthest(local, count, rng))
             except ValueError as error:
                 raise ValueError(f"{replica}/{category}: {error}") from error
+        extra = cfg.pilot_families_per_replica - (len(selected) - start)
+        if extra:
+            used = {r["family_id"] for r in selected[start:]}
+            options = [
+                r
+                for r in pool
+                if r["replica"] == replica and r["family_id"] not in used
+            ]
+            selected.extend(
+                farthest(
+                    options, extra, np.random.default_rng([run.seed, replica, start])
+                )
+            )
     save_rows(output / "round_00.jsonl", selected)
     save_rows(
         output / "train_pool.jsonl",
         (
             r
             for r in pool
-            if r["split"] == "train" and r["fragment_class"] in run.cfg.fragments.quotas
+            if r["split"] == "train"
+            and (cfg.shortfall == "redistribute" or r["fragment_class"] in cfg.quotas)
         ),
     )
     chosen = {r["family_id"] for r in selected}

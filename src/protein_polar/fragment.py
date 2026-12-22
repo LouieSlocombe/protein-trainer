@@ -6,19 +6,53 @@ import numpy as np
 from ase.geometry import get_dihedrals
 from scipy.spatial.distance import pdist
 
+from .discover import Discovery
 from .geometry import Array, cap, image, links, rotate, shell
 from .prepare import electrons, prepared
 from .storage import Row, Run, checksum, digest, read, rows, save, save_rows
 
 
+def check_bonds(state: Row, selected: set[int], xyz: Array, moved: Array) -> None:
+    """Require intact covalent bonds, plausible valence and preserved CA chirality."""
+    inside = {a for i in selected for a in state["groups"][i]["atoms"].values()}
+    valences: dict[int, int] = {}
+    for a, b in state["bonds"]:
+        if a not in inside and b not in inside:
+            continue
+        for atom in (a, b):
+            valences[atom] = valences.get(atom, 0) + 1
+        before = np.linalg.norm(xyz[a] - xyz[b])
+        after = np.linalg.norm(moved[a] - moved[b])
+        if abs(before - after) > 1e-5:
+            raise ValueError("Displacement stretches a covalent bond")
+    for i in inside:
+        symbol = state["elements"][i]
+        degree = valences.get(i, 0)
+        if (symbol == "H" and degree != 1) or degree > {
+            "C": 4,
+            "N": 4,
+            "O": 2,
+            "S": 6,
+        }.get(symbol, 1):
+            raise ValueError(f"Invalid valence at atom {i}")
+    for group in selected:
+        atoms = state["groups"][group]["atoms"]
+        if {"N", "CA", "C", "CB"} <= atoms.keys():
+            order = [atoms[k] for k in ("N", "C", "CB")]
+            volumes = [
+                np.linalg.det(coords[order] - coords[atoms["CA"]])
+                for coords in (xyz, moved)
+            ]
+            if volumes[0] * volumes[1] < 1e-6:
+                raise ValueError("Inverted or degenerate alpha-carbon chirality")
+
+
 def cluster(state: Row, site: Row, xyz: Array, selected: set[int]) -> Row:
     """Keep complete groups, explicit caps and local masks in calculation order."""
     groups = state["groups"]
+    virtual = set(state["virtual_sites"])
     physical = sorted(
-        i
-        for g in selected
-        for i in groups[g]["atoms"].values()
-        if i not in state["virtual_sites"]
+        i for g in selected for i in groups[g]["atoms"].values() if i not in virtual
     )
     local = {idx: i for i, idx in enumerate(physical)}
     elements = [state["elements"][i] for i in physical]
@@ -29,6 +63,14 @@ def cluster(state: Row, site: Row, xyz: Array, selected: set[int]) -> Row:
             continue
         outer, inner = (b, a) if a in selected else (a, b)
         symbols, coords = cap(groups[outer], xyz, b in selected)
+        bond = np.linalg.norm(
+            xyz[groups[inner]["atoms"]["N" if b in selected else "C"]] - coords[0]
+        )
+        if (
+            not 1.1 < bond < 1.65
+            or not 1.2 < np.linalg.norm(coords[0] - coords[2]) < 1.8
+        ):
+            raise ValueError("Invalid peptide cap bond length")
         elements.extend(symbols)
         positions.extend(coords)
         boundary.update(groups[inner]["atoms"].values())
@@ -95,6 +137,7 @@ def family(run: Run, state: Row, frame: Row, site: Row) -> Row:
             break
     else:
         raise ValueError("No distinct larger shell")
+    check_bonds(state, large, xyz, moved)
     samples = []
     for size, selected in (("small", small), ("large", large)):
         for variant, coord in (("A", xyz), ("B", moved)):
@@ -111,6 +154,11 @@ def family(run: Run, state: Row, frame: Row, site: Row) -> Row:
                     "oversize": len(geom["species"]) > cfg.soft_atom_limit,
                 }
             )
+    for first, second in zip(samples[:2], samples[2:], strict=True):
+        if [first["pos"][i] for i in first["core_indices"]] != [
+            second["pos"][i] for i in second["core_indices"]
+        ]:
+            raise ValueError("Inconsistent common core across shells")
     family_id = digest([frame["frame_id"], site, [s["geometry_hash"] for s in samples]])
     meta = {
         k: frame[k] for k in ("frame_id", "frame_index", "time_ps", "replica", "split")
@@ -119,6 +167,7 @@ def family(run: Run, state: Row, frame: Row, site: Row) -> Row:
         **meta,
         "state_id": state["state_id"],
         "site": site["name"],
+        "source_core": site["core"],
         "family_id": family_id,
         "fragment_class": site["category"],
         "descriptor": descriptor(xyz, site, samples[2]),
@@ -134,8 +183,9 @@ def candidates(
     path = directory / "frames.jsonl"
     if checksum(path) != read(directory / "complete.json")["sha256"]:
         raise ValueError("Trajectory cache changed. Run sample again")
+    auto = Discovery(run, state) if not state["sites"] else None
     for frame in rows(path):
-        for site in state["sites"]:
+        for site in auto.sites(frame) if auto else state["sites"]:
             try:
                 result = family(run, state, frame, site)
             except ValueError as error:

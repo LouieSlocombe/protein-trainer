@@ -102,6 +102,7 @@ def atom_map(run: Run, top: Any, ff: Any, system: Any) -> State:
         spin=1,
         groups=groups,
         protected=protected,
+        sites=run.cfg.fragments.sites,
         virtual_sites=[i for i in range(count) if system.isVirtualSite(i)],
     )
 

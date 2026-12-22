@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     NonNegativeFloat,
+    NonNegativeInt,
     PositiveFloat,
     PositiveInt,
     model_validator,
@@ -87,6 +88,18 @@ class Sampling(Schema):
         raise ValueError(f"Unknown replica {replica}")
 
 
+class Site(Schema):
+    """A user-selected core and a rotation defining the paired displacement."""
+
+    name: Name
+    category: Category
+    generator: Literal["segment", "contact"]
+    core: list[NonNegativeInt] = Field(min_length=1)
+    axis: list[NonNegativeInt] = Field(min_length=2, max_length=2)
+    moving: list[NonNegativeInt] = Field(min_length=1)
+    angle_deg: float = Field(gt=-30, lt=30)
+
+
 class Fragments(Schema):
     """Select complete four-member families within each replica."""
 
@@ -96,6 +109,10 @@ class Fragments(Schema):
     pilot_families_per_replica: PositiveInt
     structures_per_family: Literal[4]
     quotas: dict[Category, PositiveInt]
+    sites: list[Site] = Field(default_factory=list)
+    residues: list[str] = Field(default_factory=list)
+    centers_per_frame: PositiveInt = 3
+    shortfall: Literal["error", "redistribute"] = "error"
     duplicate_rmsd: NonNegativeFloat = Field(default=0.01, alias="duplicate_rmsd_A")
 
     @model_validator(mode="after")

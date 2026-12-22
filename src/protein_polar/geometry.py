@@ -98,6 +98,9 @@ def shell(state: Row, site: Row, xyz: Array, radius: float) -> set[int]:
         for a, b in protected:
             if {a, b} & selected:
                 selected.update((a, b))
+        for a, b in peptide:
+            if a in selected and "H" not in groups[b]["atoms"]:
+                selected.add(b)
         for g, adjacent in neighbours.items():
             if len(adjacent & selected) > 1 or (g in nearby and adjacent & selected):
                 selected.add(g)
@@ -139,6 +142,12 @@ def cap(group: Row, xyz: Array, ace: bool) -> tuple[list[str], list[Array]]:
 
 def rotate(xyz: Array, site: Row) -> Array:
     """Rotate just the specified atoms about their observed bond."""
+    if "translation" in site:
+        # Translate a complete monatomic ion toward its interaction partner.
+        i, j = site["core"][:2]
+        moved = xyz.copy()
+        moved[site["moving"]] += site["translation"] * unit(xyz[i] - xyz[j])
+        return moved
     a, b = site["axis"]
     u = unit(xyz[b] - xyz[a])
     t = np.radians(site["angle_deg"])

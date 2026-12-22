@@ -132,7 +132,9 @@ def rank(directory: Path, request: Row, pool: list[Row], state: Row) -> None:
             local = {i: k for k, i in enumerate(job["source_atom_indices"])}
             for r in pool:
                 if r["frame_id"] == job["id"]:
-                    indices = [local[i] for i in by_site[r["site"]]]
+                    indices = [
+                        local[i] for i in (r.get("source_core") or by_site[r["site"]])
+                    ]
                     r["disagreement"] = float(np.percentile(disagreement[indices], 95))
     save(directory / "calibration.json", calibration(labelled))
 

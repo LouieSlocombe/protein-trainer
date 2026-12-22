@@ -8,7 +8,7 @@ from ase.data import atomic_numbers
 from openmm.app import PDBFile, PDBxFile
 from pydantic import Field, NonNegativeInt
 
-from .config import Category, Name, Schema
+from .config import Name, Schema, Site
 from .storage import Row, Run, checksum, digest, read, save
 
 
@@ -19,18 +19,6 @@ class Group(Schema):
     kind: Literal["peptide", "ion", "water"]
     charge: int
     atoms: dict[str, NonNegativeInt] = Field(min_length=1)
-
-
-class Site(Schema):
-    """A user-selected core and a rotation defining the paired displacement."""
-
-    name: Name
-    category: Category
-    generator: Literal["segment", "contact"]
-    core: list[NonNegativeInt] = Field(min_length=1)
-    axis: list[NonNegativeInt] = Field(min_length=2, max_length=2)
-    moving: list[NonNegativeInt] = Field(min_length=1)
-    angle_deg: float = Field(gt=-30, lt=30)
 
 
 class State(Schema):
@@ -151,7 +139,19 @@ def prepare(run: Run) -> Row:
     state = State.model_validate(yaml.safe_load(run.inputs["state"].read_text()))
     if state.state_id != run.cfg.state_id:
         raise ValueError("Configuration and atom map state IDs differ")
+    if run.cfg.fragments.sites:
+        state.sites = run.cfg.fragments.sites
     data = verify(state, run.inputs["topology"])
+    if run.cfg.fragments.residues:
+        reader = (
+            PDBxFile
+            if run.inputs["topology"].suffix.lower() in {".cif", ".mmcif"}
+            else PDBFile
+        )
+        top = reader(str(run.inputs["topology"])).topology
+        data["residue_ids"] = [
+            f"{r.chain.id}:{r.id}{r.insertionCode.strip()}" for r in top.residues()
+        ]
     save(run.out / "system/state.json", data)
     return {"map_hash": data["map_hash"], "atoms": len(data["elements"])}
 
