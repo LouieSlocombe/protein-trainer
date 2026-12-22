@@ -100,6 +100,14 @@ def select(run: Run) -> Row:
                 raise ValueError(f"{replica}/{category}: {error}") from error
     save_rows(output / "round_00.jsonl", selected)
     save_rows(
+        output / "train_pool.jsonl",
+        (
+            r
+            for r in pool
+            if r["split"] == "train" and r["fragment_class"] in run.cfg.fragments.quotas
+        ),
+    )
+    save_rows(
         output / "audit.jsonl",
         (
             {**r, "selected": r in selected, "duplicate": r not in pool}

@@ -118,3 +118,33 @@ import exactly one row per development sample with `sample_id`,
 `geometry_hash`, `energy_eV` and ordered `forces_eV_A`. This input mode
 immediately computes the metrics. Gap and shift errors are in kcal/mol.
 Core, cap and shell force change errors are in eV/Å.
+
+## Export and acquisition
+
+```bash
+protein-polar export --model member11 --checkpoint /path/to/member11.model
+# Run the generated worker for each member and review its agreement.json.
+protein-polar explore --round 1 --members member11 member23 member37 member53
+# Run the generated scoring array, one independent model per task.
+protein-polar explore --round 1 --members member11 member23 member37 member53 --acquire
+protein-polar label --round 1 --budget-core-hours "$ROUND_CEILING"
+# Run the resulting ORCA batch before collection.
+protein-polar collect
+```
+
+Use `--head` for a multihead export. Only specify `--include-pair-repulsion`
+if the checkpoint used that convention. The export worker uses FP64 and exact
+radial evaluation. Initial numerical limits are 0.0001 eV for matched gaps
+and periodic energy, 0.0001 eV/Å for maximum force component error and
+0.00001 e for net charge. Check these limits on the installed builds.
+The periodic comparison uses the first full training frame. Plan GPU memory
+accordingly. `POLAR_DEVICE` overrides the accelerator default.
+
+Acquisition uses unused training candidates from the supplied DCDs. It does
+not run MD. Per-member files retain frame IDs, hashes and ordered forces.
+Inspect validation calibration in `rounds/round_01/calibration.json` before
+labelling. Four labels travel together. The default 25 families alternate
+13/7/5 and 12/8/5 for disagreement, diversity and random controls. Rerun
+F0 and refit on cumulative data after each round. The configured round
+limit forces a review. Generating new trajectories requires a separate
+sampling campaign and a new immutable run directory.

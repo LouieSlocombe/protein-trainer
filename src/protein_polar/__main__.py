@@ -13,6 +13,8 @@ from . import __version__
 from .benchmark import benchmark
 from .collect import collect
 from .demo import demo
+from .explore import explore
+from .export import export
 from .fit import fit
 from .fragment import fragment
 from .label import label
@@ -65,6 +67,9 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--committee", action="store_true")
     cli.add_argument("--smoke", action="store_true")
     cli.add_argument("--confirm-e0s", action="store_true")
+    cli.add_argument("--members", nargs="+", default=[])
+    cli.add_argument("--acquire", action="store_true")
+    cli.add_argument("--include-pair-repulsion", action="store_true")
     return cli
 
 
@@ -96,11 +101,25 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
     """Dispatch a stage after validating immutable run inputs."""
     if args.dry_run:
         return plan(run, args.stage)
-    if args.submit and args.stage not in {"label", "fit", "benchmark"}:
+    if args.submit and args.stage not in {
+        "label",
+        "fit",
+        "benchmark",
+        "export",
+        "explore",
+    }:
         raise ValueError("--submit is only valid for job stages")
     run.initialize()
-    if args.stage == "demo":
-        return demo(run)
+    local = {
+        "prepare": prepare,
+        "sample": sample,
+        "fragment": fragment,
+        "select": select,
+        "collect": collect,
+        "demo": demo,
+    }
+    if args.stage in local:
+        return local[args.stage](run)
     if args.stage == "label":
         return label(
             run,
@@ -109,15 +128,10 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
             submit=args.submit,
             round_id=args.round,
         )
-    if args.stage == "collect":
-        return collect(run)
-    if args.stage == "prepare":
-        return prepare(run)
-    if args.stage in {"sample", "fragment", "select"}:
-        return {"sample": sample, "fragment": fragment, "select": select}[args.stage](
-            run
-        )
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.model):
+    if any(
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
+        for name in [args.model, *args.members]
+    ):
         raise ValueError("Invalid model identifier")
     if args.stage == "benchmark":
         return benchmark(
@@ -132,6 +146,19 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
             smoke=args.smoke,
             submit=args.submit,
             confirmed=args.confirm_e0s,
+        )
+    if args.stage == "export":
+        return export(
+            run,
+            args.model,
+            args.checkpoint,
+            args.head,
+            args.include_pair_repulsion,
+            args.submit,
+        )
+    if args.stage == "explore":
+        return explore(
+            run, args.round, args.members, acquiring=args.acquire, submit=args.submit
         )
     raise ValueError(f"Stage {args.stage} has no runner yet")
 
