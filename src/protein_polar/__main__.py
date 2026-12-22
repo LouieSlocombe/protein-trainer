@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -9,8 +10,10 @@ from pathlib import Path
 import yaml
 
 from . import __version__
+from .benchmark import benchmark
 from .collect import collect
 from .demo import demo
+from .fit import fit
 from .fragment import fragment
 from .label import label
 from .prepare import prepare
@@ -49,6 +52,19 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument(
         "--submit", action="store_true", help="Explicitly submit this batch to Slurm"
     )
+    cli.add_argument(
+        "--model", default="F0", help="Model identifier for development metrics"
+    )
+    cli.add_argument("--predictions", type=Path)
+    cli.add_argument("--checkpoint", type=Path)
+    cli.add_argument("--head")
+    cli.add_argument(
+        "--policy", choices=["target", "mixed", "multihead"], default="target"
+    )
+    cli.add_argument("--replay", type=Path)
+    cli.add_argument("--committee", action="store_true")
+    cli.add_argument("--smoke", action="store_true")
+    cli.add_argument("--confirm-e0s", action="store_true")
     return cli
 
 
@@ -80,7 +96,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
     """Dispatch a stage after validating immutable run inputs."""
     if args.dry_run:
         return plan(run, args.stage)
-    if args.submit and args.stage != "label":
+    if args.submit and args.stage not in {"label", "fit", "benchmark"}:
         raise ValueError("--submit is only valid for job stages")
     run.initialize()
     if args.stage == "demo":
@@ -100,6 +116,22 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
     if args.stage in {"sample", "fragment", "select"}:
         return {"sample": sample, "fragment": fragment, "select": select}[args.stage](
             run
+        )
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.model):
+        raise ValueError("Invalid model identifier")
+    if args.stage == "benchmark":
+        return benchmark(
+            run, args.model, args.predictions, args.checkpoint, args.submit, args.head
+        )
+    if args.stage == "fit":
+        return fit(
+            run,
+            args.policy,
+            args.replay,
+            committee=args.committee,
+            smoke=args.smoke,
+            submit=args.submit,
+            confirmed=args.confirm_e0s,
         )
     raise ValueError(f"Stage {args.stage} has no runner yet")
 

@@ -3,6 +3,7 @@
 import numpy as np
 from ase.data import atomic_numbers
 
+from .benchmark import development, score
 from .collect import collect
 from .fragment import fragment
 from .geometry import Array
@@ -74,10 +75,24 @@ def fixture_batch(run: Run, round_id: int = 0) -> Row:
     return collect(run)
 
 
+def mock_predictions(run: Run, offset: float) -> list[Row]:
+    """Give B a known error so unit and sign mistakes surface in metrics."""
+    return [
+        {
+            "sample_id": j["sample_id"],
+            "geometry_hash": j["geometry_hash"],
+            "energy_eV": j["REF_energy"] + (offset if j["variant"] == "B" else 0.0),
+            "forces_eV_A": (np.array(j["REF_forces"]) + offset).tolist(),
+        }
+        for j in development(run)
+    ]
+
+
 def demo(run: Run) -> Row:
     """Run the bundled small CPU-only example through dataset assembly."""
     if not run.cfg.fixture:
         raise ValueError("Demo requires a fixture configuration")
+    run.initialize()
     for stage in (prepare, sample, fragment, select):
         stage(run)
     if not (run.out / "qm/round_00.jsonl").exists():
@@ -85,4 +100,6 @@ def demo(run: Run) -> Row:
     fixture_batch(run)
     label(run, expand=True, budget=1.0)
     summary = fixture_batch(run)
+    score(run, "F0", mock_predictions(run, 0.03))
+    score(run, "F1", mock_predictions(run, 0.01))
     return {"synthetic": True, "run_dir": str(run.out), **summary}

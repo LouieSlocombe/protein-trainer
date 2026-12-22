@@ -83,3 +83,38 @@ protein-polar collect
 
 The pilot includes the first 12 accepted jobs. The 48 blind labels and
 their manifest go under `reserved/`. No blind scoring command is provided.
+
+## Benchmarks and training
+
+Use a separate Conda environment with this package, compatible PyTorch,
+mace-torch, graph-electrostatics and TurboMACE on the workers. Pin the builds
+you actually validate. The CPU environment has no training stack.
+`benchmark`, `fit` and `export` write launchers by default. Review the commands
+and run the local script or use `--submit` explicitly.
+
+```bash
+protein-polar benchmark --model F0
+protein-polar benchmark --model F0-L
+# Run the baseline scripts and inspect runs/F0/metrics.json first.
+protein-polar fit --policy target --smoke --confirm-e0s
+protein-polar fit --policy target --committee --confirm-e0s
+protein-polar fit --policy mixed --replay inputs/replay.xyz --confirm-e0s
+protein-polar fit --policy multihead --replay inputs/replay.xyz --confirm-e0s
+protein-polar benchmark --model F1 --checkpoint /path/to/trusted.model
+```
+
+Only use `--confirm-e0s` after checking the atomic reference energies against
+the foundation checkpoint. The smoke run uses two epochs. Inspect the actual
+trainer settings, both heads, gradients and reload behaviour before scaling.
+Use `--head` for a verified target head. Committee inputs resample whole training
+families. The validation file is fixed. Replay extended XYZ requires the same
+unreferenced label convention, `REF_energy`, `REF_forces`, `charge`, `spin`,
+`protocol_id`, independent `sample_id`, `frame_id`, `family_id` and
+`split=replay`. Check independent provenance manually in addition to the
+automatic identity and geometry checks.
+
+Alternatively pass `benchmark --model NAME --predictions FILE.jsonl` to
+import exactly one row per development sample with `sample_id`,
+`geometry_hash`, `energy_eV` and ordered `forces_eV_A`. This input mode
+immediately computes the metrics. Gap and shift errors are in kcal/mol.
+Core, cap and shell force change errors are in eV/Å.

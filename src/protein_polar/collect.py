@@ -10,7 +10,18 @@ from ase.io import write as write_ase
 
 from .label import jobs, preflight
 from .orca import parse
-from .storage import Row, Run, read, rows, save, save_rows, write
+from .storage import Row, Run, digest, read, rows, save, save_rows, write
+
+
+def fingerprint(species: list[str], pos: list[list[float]]) -> str:
+    """Record a rigid-motion invariant exclusion token without storing labels."""
+    xyz = np.array(pos)
+    centred = xyz - xyz.mean(axis=0)
+    return digest(
+        sorted(
+            zip(species, np.linalg.norm(centred, axis=1).round(5).tolist(), strict=True)
+        )
+    )
 
 
 def extxyz(job: Row) -> str:
@@ -122,6 +133,11 @@ def collect(run: Run) -> Row:
             records.append(inspect_job(run, job, failures))
     if not records:
         raise ValueError("Run label before collect")
+    tokens = {fingerprint(j["species"], j["pos"]) for j in records}
+    tokens.update(
+        digest(j[k]) for j in records for k in ("frame_id", "family_id", "sample_id")
+    )
+    save(run.out / "data/exclusions.json", {"tokens": sorted(tokens)})
     counts = Counter(j["family_id"] for j in records if j["status"] == "accepted")
     for job in records:
         job["complete_family"] = counts[job["family_id"]] == 4
