@@ -25,6 +25,7 @@ classifiers = [
 ]
 dependencies = [
   "ase>=3.26",
+  "gemmi>=0.7.3,<0.8",
   "numpy>=2.3",
   "scipy>=1.15",
   "openmm>=8.4",

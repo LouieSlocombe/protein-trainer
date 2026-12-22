@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from .config import Experiment
+from .config import Experiment, Source
 
 type Row = dict[str, Any]
 
@@ -85,11 +85,49 @@ class Run:
         """Locate the project above config/ independent of the working directory."""
         parent = path.resolve().parent
         root = parent.parent if parent.name == "config" else parent
-        return cls(Experiment.read(path), root, (root / destination).resolve(), seed)
+        cfg = Experiment.read(path)
+        out = (root / destination).resolve()
+        return cls(cfg, root, out, seed)
+
+    def set_source(self, source: Source | None) -> None:
+        """Continue a raw run with the original source if none is specified."""
+        path = self.out / "run.json"
+        if source is not None:
+            self.cfg.source = source
+        elif self.cfg.source is None and path.exists():
+            saved = read(path)["configuration"].get("source")
+            if saved:
+                self.cfg.source = Source.model_validate(saved)
+
+    def seal(self, stage: str, paths: list[Path]) -> None:
+        """Record the exact outputs of a completed stage."""
+        save(
+            self.out / "checks" / f"{stage}.json",
+            {str(p.relative_to(self.out)): checksum(p) for p in paths},
+        )
+
+    def complete(self, stage: str) -> bool:
+        """Fail closed on changed artifacts that may already have descendants."""
+        path = self.out / "checks" / f"{stage}.json"
+        if not path.exists():
+            return False
+        for name, expected in read(path).items():
+            if not (self.out / name).is_file() or checksum(self.out / name) != expected:
+                raise ValueError(f"Changed {stage} output {name}. Use a new --run-dir")
+        return True
 
     @property
     def inputs(self) -> dict[str, Path]:
         """Return resolved, user-supplied data locations."""
+        if self.cfg.source:
+            return {
+                "state": self.out / "system/map.json",
+                "topology": self.out / "system/topology.cif",
+                **{
+                    str(r): self.out / f"trajectories/{r}/replica.dcd"
+                    for r in self.cfg.sampling.seeds
+                },
+            }
         return {
             "state": self.root / self.cfg.state_file,
             "topology": self.root / self.cfg.input,
@@ -100,14 +138,18 @@ class Run:
             },
         }
 
-    def initialize(self) -> None:
+    def initialize(self, source_hash: str | None = None) -> None:
         """Refuse to reuse artifacts after changing the data, seed or protocol."""
         manifest = self.out / "run.json"
         settings = self.cfg.model_dump(by_alias=True)
+        if self.cfg.source and not source_hash:
+            raise ValueError("Initialize raw inputs with the source stage")
         identity = {
             "config_hash": digest(settings),
             "seed": self.seed,
-            "inputs": {k: checksum(p) for k, p in self.inputs.items()},
+            "inputs": {"source": source_hash}
+            if source_hash
+            else {k: checksum(p) for k, p in self.inputs.items()},
         }
         if manifest.exists():
             if read(manifest)["identity"] != identity:
@@ -131,6 +173,7 @@ class Run:
                         "scipy",
                         "ase",
                         "openmm",
+                        "gemmi",
                         "mdtraj",
                         "pyyaml",
                         "pydantic",

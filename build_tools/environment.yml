@@ -13,6 +13,7 @@ dependencies:
   - pydantic>=2.12
   - pyyaml>=6.0
   - ase>=3.26
+  - gemmi>=0.7.3,<0.8
   - mdtraj>=1.11
   - pytest>=9.1
   - pytest-cov>=7

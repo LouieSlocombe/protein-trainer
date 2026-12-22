@@ -38,7 +38,9 @@ class Conditions(Schema):
 class Sampling(Schema):
     """Replicas are assigned before any frames are read."""
 
-    trajectory: str = Field(pattern=r"\{replica\}")
+    trajectory: str = Field(
+        default="inputs/replica_{replica}.dcd", pattern=r"\{replica\}"
+    )
     first_time_ps: NonNegativeFloat
     output_stride_ps: PositiveFloat
     seeds: list[PositiveInt] = Field(min_length=3)
@@ -142,13 +144,33 @@ class Criteria(Schema):
     core_force_mae: PositiveFloat = Field(default=0.05, alias="core_force_mae_eV_A")
 
 
+class Source(Schema):
+    """Raw inputs are identified separately from the generated system."""
+
+    file: str | None = None
+    pdb_id: str | None = Field(
+        default=None, pattern=r"^(?:[0-9][a-zA-Z0-9]{3}|pdb_[a-zA-Z0-9]{8})$"
+    )
+    assembly: Name = "auto"
+    model: PositiveInt | None = None
+    chains: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def exclusive(self) -> Self:
+        """Require a unique origin."""
+        if bool(self.file) == bool(self.pdb_id):
+            raise ValueError("Choose one local structure or PDB ID")
+        return self
+
+
 class Experiment(Schema):
     """Configuration shared by local stages and cluster jobs."""
 
     schema_version: Literal[1]
     project: Name
-    input: str
-    state_file: str
+    input: str = "inputs/topology.pdb"
+    state_file: str = "inputs/state.yaml"
+    source: Source | None = None
     state_id: Name
     target: Literal["native_state_dynamics"]
     primary_observable: Literal["fragment_energies_and_core_forces"]

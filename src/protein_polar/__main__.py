@@ -14,6 +14,7 @@ import yaml
 from . import __version__
 from .benchmark import benchmark
 from .collect import collect
+from .config import Source
 from .demo import demo
 from .explore import explore
 from .export import export
@@ -23,10 +24,12 @@ from .label import label
 from .prepare import prepare
 from .sample import sample
 from .select import select
+from .source import ingest, location
 from .storage import Row, Run
 from .validate import validate
 
 STAGES = {
+    "source": ("structure", "source/selected.cif"),
     "prepare": ("inputs", "system/state.json"),
     "sample": ("prepare", "trajectories/"),
     "fragment": ("sample", "fragments/index.jsonl"),
@@ -47,6 +50,12 @@ def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("stage", choices=STAGES)
     cli.add_argument("--config", type=Path)
+    origin = cli.add_mutually_exclusive_group()
+    origin.add_argument("--pdb", type=str, help="Local PDB or mmCIF file")
+    origin.add_argument("--pdb-id", help="RCSB accession")
+    cli.add_argument("--assembly", default="auto")
+    cli.add_argument("--structure-model", type=int)
+    cli.add_argument("--chain", action="append", default=[])
     cli.add_argument("--run-dir", type=Path)
     cli.add_argument("--seed", type=int, default=101)
     cli.add_argument("--dry-run", action="store_true", help="Show a read-only plan")
@@ -95,12 +104,20 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
         "explore": 0 if args.acquire else len(args.members),
     }
 
+    inputs = {name: str(path) for name, path in run.inputs.items()}
+    missing = [key for key, path in run.inputs.items() if not path.is_file()]
+    if run.cfg.source:
+        src = run.cfg.source
+        inputs = {"structure": location(run.root, src)}
+        missing = (
+            ["structure"] if src.file and not (run.root / src.file).is_file() else []
+        )
     return {
         "stage": stage,
         "depends_on": dependency,
         "seed": run.seed,
-        "inputs": {name: str(path) for name, path in run.inputs.items()},
-        "missing": [key for key, path in run.inputs.items() if not path.is_file()],
+        "inputs": inputs,
+        "missing": missing,
         "preflight_jobs": preflight,
         "estimated_stage_jobs": estimates.get(stage, 0),
         "submit": False,
@@ -127,7 +144,12 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         "explore",
     }:
         raise ValueError("--submit is only valid for job stages")
-    run.initialize()
+    if args.stage == "source":
+        return ingest(run)
+    if run.cfg.source:
+        ingest(run)
+    else:
+        run.initialize()
     local = {
         "prepare": prepare,
         "sample": sample,
@@ -193,6 +215,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         out = out.resolve()
     try:
         run = Run.open(config, out, args.seed)
+        source = None
+        if args.pdb or args.pdb_id:
+            source = Source(
+                file=args.pdb,
+                pdb_id=args.pdb_id,
+                assembly=args.assembly,
+                model=args.structure_model,
+                chains=args.chain,
+            )
+        run.set_source(source)
         print(json.dumps(execute(run, args), indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, yaml.YAMLError) as error:
         print(f"protein-polar: {error}", file=sys.stderr)
