@@ -11,10 +11,10 @@ from .storage import Row, Run, digest, read, rows, save_rows, write
 from .workflow import batch
 
 
-def jobs(run: Run, round_id: int = 0) -> list[Row]:
-    """Bind selection, geometry and protocol to immutable calculation IDs."""
+def protocol_id(run: Run) -> str:
+    """Identify the reference method independently of the job queue."""
     major = run.cfg.reference.orca_major
-    protocol = digest(
+    return digest(
         [
             major,
             PROTOCOL,
@@ -23,6 +23,12 @@ def jobs(run: Run, round_id: int = 0) -> list[Row]:
             ),
         ]
     )
+
+
+def jobs(run: Run, round_id: int = 0) -> list[Row]:
+    """Bind selection, geometry and protocol to immutable calculation IDs."""
+    major = run.cfg.reference.orca_major
+    protocol = protocol_id(run)
     selected = list(rows(run.out / f"selection/round_{round_id:02d}.jsonl"))
     expected = run.cfg.exploration.labels_per_round if round_id else run.cfg.labels
     if 4 * len(selected) != expected or len({r["family_id"] for r in selected}) != len(

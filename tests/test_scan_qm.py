@@ -1,0 +1,112 @@
+import csv
+from pathlib import Path
+
+import pytest
+
+from protein_polar.orca import HARTREE_EV
+from protein_polar.scan_qm import collect_scan, stage
+from protein_polar.storage import Row, Run, digest, rows, save_rows
+from protein_polar.workflow import run_orca
+
+
+def paths(run: Run) -> list[Row]:
+    images = []
+    for scan, distances in (("a", [0.9, 1.0, 1.1]), ("b", [1.1, 1.0, 0.9])):
+        for index, d in enumerate(distances):
+            species = ["O", "H", "H"]
+            pos = [[0, 0, 0], [1, 0, 0], [0, d, 0]]
+            images.append(
+                {
+                    "species": species,
+                    "pos": pos,
+                    "geometry_hash": digest([species, pos, 0, 1]),
+                    "charge": 0,
+                    "spin": 1,
+                    "sample_id": f"{scan}-{index}",
+                    "fixture": run.cfg.fixture,
+                    "orca_major": 6,
+                    "split": "train",
+                    "replica": 101,
+                    "kind": "water",
+                    "shell": "small",
+                    "scan_id": scan,
+                    "image_index": index,
+                    "images": 3,
+                    "path_fraction": index / 2,
+                    "coordinate": "distance_A",
+                    "value": d,
+                }
+            )
+    return images
+
+
+@pytest.mark.usefixtures("stub")
+def test_collect_shared_images(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    run.cfg.fixture = False
+    folder = run.out / "scans"
+    images = paths(run)
+    save_rows(folder / "images.jsonl", images)
+    monkeypatch.setenv("ORCA_NPROCS", "2")
+    launch = stage(run, folder, images)
+    assert launch["pending"] == launch["planned"] == launch["batch"]["tasks"] == 3
+    assert "--ntasks=2" in Path(launch["batch"]["slurm"]).read_text()
+    root = folder / "qm"
+    first, middle, last = [root / job["job_id"] for job in rows(root / "jobs.jsonl")]
+    run_orca(last, 0)
+    assert stage(run, folder, images)["pending"] == 2
+    assert collect_scan(run, folder)["pending"] == 4
+    records = list(rows(folder / "results.jsonl"))
+    assert records[2]["relative_energy_eV"] is None
+    assert records[3]["relative_energy_eV"] == 0
+
+    run_orca(first, 0)
+    run_orca(middle, 0)
+    # A nonzero offset distinguishes the two paths' opposite energy references.
+    out = first / "attempt_00/orca.out"
+    out.write_text(out.read_text().replace("ENERGY 0.0", "ENERGY -1.0"))
+    grad = first / "attempt_00/orca.engrad"
+    grad.write_text(grad.read_text().replace("3\n0\n", "3\n-1.0\n", 1))
+    summary = collect_scan(run, folder)
+    assert summary["accepted"] == 6
+    assert summary["complete_scans"] == 2
+    assert stage(run, folder, images)["batch"] == {"tasks": 0}
+    with (folder / "energies.csv").open() as stream:
+        profile = list(csv.DictReader(stream))
+    assert float(profile[2]["relative_energy_eV"]) == pytest.approx(HARTREE_EV)
+    assert float(profile[5]["relative_energy_eV"]) == pytest.approx(-HARTREE_EV)
+    assert profile[2]["coordinate"] == "distance_A"
+    assert profile[2]["value"] == "1.1"
+    assert [r["sample_id"] for r in rows(folder / "results.jsonl")] == [
+        i["sample_id"] for i in images
+    ]
+    assert not (run.out / "qm").exists()
+    assert not (run.out / "data").exists()
+    grad.write_text("invalid")
+    report = collect_scan(run, folder)
+    assert report["quarantined"] == 2
+    assert report["failed_attempts"] == 1
+    assert report["complete_scans"] == 0
+    assert next(rows(root / "quarantine.jsonl"))["job_id"] == first.name
+
+
+def test_scan_manifest_guards(run: Run) -> None:
+    folder = run.out / "scans"
+    images = paths(run)
+    save_rows(folder / "images.jsonl", images)
+    assert stage(run, folder, images)["batch"] == {"tasks": 0}
+    assert not (folder / "workflow").exists()
+    with pytest.raises(ValueError, match="out-of-order"):
+        stage(run, folder, images[1:])
+    images[0]["replica"] = 505
+    with pytest.raises(ValueError, match="split"):
+        stage(run, folder, images)
+    images[0]["replica"] = 101
+    images[0]["site"] = "changed"
+    save_rows(folder / "images.jsonl", images)
+    with pytest.raises(ValueError, match="manifest"):
+        collect_scan(run, folder)
+    with pytest.raises(ValueError, match="manifest"):
+        stage(run, folder, images)
+    images[0]["charge"] = 1
+    with pytest.raises(ValueError, match="geometry"):
+        stage(run, folder, images)
