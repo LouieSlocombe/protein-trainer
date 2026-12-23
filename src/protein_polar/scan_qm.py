@@ -1,17 +1,16 @@
 """Stage geodesic images and collect energy profiles outside the pilot archive."""
 
 import csv
-import os
 from collections import Counter
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 
 from .collect import inspect_job
-from .label import attempt_number, protocol_id
-from .orca import render, xyz
+from .geometry import GEOMETRY_FIELDS, geometry_hash
+from .label import protocol_id, stage_job
 from .storage import Row, Run, digest, rows, save_rows, write
-from .workflow import batch
+from .workflow import batch, orca_ranks
 
 
 def _jobs(run: Run, images: list[Row]) -> dict[str, Row]:
@@ -32,13 +31,12 @@ def _jobs(run: Run, images: list[Row]) -> dict[str, Row]:
             or image["orca_major"] != run.cfg.reference.orca_major
         ):
             raise ValueError("Invalid scan split or reference settings")
-        geometry = {k: image[k] for k in ("species", "pos", "charge", "spin")}
-        key = digest(list(geometry.values()))
+        key = geometry_hash(image)
         if key != image["geometry_hash"]:
             raise ValueError("Scan geometry changed")
         if key not in jobs:
             jobs[key] = {
-                **geometry,
+                **{k: image[k] for k in GEOMETRY_FIELDS},
                 "geometry_hash": key,
                 "protocol_id": protocol,
                 "job_id": digest([protocol, key]),
@@ -54,29 +52,19 @@ def _jobs(run: Run, images: list[Row]) -> dict[str, Row]:
 def stage(run: Run, folder: Path, images: list[Row]) -> Row:
     """Prepare launchers for pending images without executing or submitting them."""
     scan = replace(run, out=folder.resolve())
-    root = scan.out / "qm"
     jobs = list(_jobs(run, images).values())
-    manifest = root / "jobs.jsonl"
+    manifest = scan.out / "qm/jobs.jsonl"
     if manifest.exists() and list(rows(manifest)) != jobs:
         raise ValueError("Scan jobs differ from the existing manifest")
-    commands = []
-    for job in jobs:
-        directory = root / job["job_id"]
-        for name, content in (("geometry.xyz", xyz(job)), ("orca.inp", render(job))):
-            path = directory / name
-            if path.exists() and path.read_text() != content:
-                raise ValueError("Existing scan input differs from the manifest")
-            write(path, [content])
-        attempt = attempt_number(scan, job)
-        if attempt is not None:
-            commands.append(
-                ["python", "-m", "protein_polar.workflow", str(directory), str(attempt)]
-            )
+    commands = [
+        command
+        for job in jobs
+        if (command := stage_job(scan, job, context="scan")) is not None
+    ]
     save_rows(manifest, jobs)
     launch: Row = {"tasks": 0}
     if not run.cfg.fixture:
-        ranks = int(os.environ["ORCA_NPROCS"]) if "ORCA_NPROCS" in os.environ else None
-        launch = batch(scan, "scan", commands, submit=False, mpi_ranks=ranks)
+        launch = batch(scan, "scan", commands, submit=False, mpi_ranks=orca_ranks())
     return {"planned": len(jobs), "pending": len(commands), "batch": launch}
 
 

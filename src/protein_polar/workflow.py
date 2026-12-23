@@ -129,12 +129,20 @@ def wait_for_array(folder: Path, poll: float) -> Row:
     return result
 
 
+def orca_ranks() -> int | None:
+    """Return explicit MPI ranks, deferring allocation defaults to the worker."""
+    ranks = os.getenv("ORCA_NPROCS")
+    return int(ranks) if ranks is not None else None
+
+
 def resources(workers: int = 1) -> tuple[Path, int, int, Path]:
     """Check the local allocation and writable scratch before starting any jobs."""
     exe = Path(os.getenv("ORCA_EXE", ""))
     if not exe.is_absolute() or not exe.is_file() or not os.access(exe, os.X_OK):
         raise ValueError("Set ORCA_EXE to an absolute executable path")
-    cores = int(os.getenv("ORCA_NPROCS", os.getenv("SLURM_CPUS_PER_TASK", "1")))
+    cores = orca_ranks()
+    if cores is None:
+        cores = int(os.getenv("SLURM_CPUS_PER_TASK", "1"))
     memory = int(os.getenv("ORCA_MAXCORE_MB", "2000"))
     # ORCA can launch MPI ranks across the tasks of one Slurm allocation.
     # Never count ranks on other nodes towards this node's CPU or RAM budget.

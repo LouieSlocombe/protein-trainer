@@ -1,14 +1,13 @@
 """Prepare the ORCA preflight, cost-gated expansion and bounded retries."""
 
 import math
-import os
 from collections import defaultdict
 from pathlib import Path
 
 from .fragment import samples
 from .orca import PROTOCOL, parse, render, xyz
 from .storage import Row, Run, digest, read, rows, save_rows, write
-from .workflow import batch
+from .workflow import batch, orca_ranks
 
 
 def protocol_id(run: Run) -> str:
@@ -112,6 +111,23 @@ def attempt_number(run: Run, job: Row) -> int | None:
     return None
 
 
+def stage_job(run: Run, job: Row, *, context: str = "QM") -> list[str] | None:
+    """Verify existing inputs and return a worker command for a pending attempt."""
+    directory = run.out / "qm" / job["job_id"]
+    for filename, content in (("geometry.xyz", xyz(job)), ("orca.inp", render(job))):
+        path = directory / filename
+        if not path.exists():
+            write(path, [content])
+        elif path.read_text() != content:
+            raise ValueError(
+                f"Existing {context} input differs from the manifest: {path}"
+            )
+    attempt = attempt_number(run, job)
+    if attempt is None:
+        return None
+    return ["python", "-m", "protein_polar.workflow", str(directory), str(attempt)]
+
+
 def label(
     run: Run,
     *,
@@ -149,23 +165,12 @@ def label(
             raise ValueError("Pilot already expanded. Use --expand")
     queues: dict[str, list[list[str]]] = defaultdict(list)
     for job in work:
-        directory = root / job["job_id"]
-        for filename, content in (
-            ("geometry.xyz", xyz(job)),
-            ("orca.inp", render(job)),
-        ):
-            path = directory / filename
-            if path.exists() and path.read_text() != content:
-                raise ValueError("Existing QM input differs from the manifest")
-            write(path, [content])
-        attempt = attempt_number(run, job)
-        if attempt is not None:
+        command = stage_job(run, job)
+        if command is not None:
             group = (
                 "oversize" if job["oversize"] else f"size_{len(job['species']) // 50}"
             )
-            queues[group].append(
-                ["python", "-m", "protein_polar.workflow", str(directory), str(attempt)]
-            )
+            queues[group].append(command)
     save_rows(manifest, work)
     if run.cfg.fixture and not submit:
         return {
@@ -173,7 +178,7 @@ def label(
             "pending": sum(map(len, queues.values())),
             "synthetic": True,
         }
-    ranks = int(os.environ["ORCA_NPROCS"]) if "ORCA_NPROCS" in os.environ else None
+    ranks = orca_ranks()
     launches = {
         k: batch(run, f"orca_{k}", v, submit, mpi_ranks=ranks)
         for k, v in queues.items()

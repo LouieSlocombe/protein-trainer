@@ -89,6 +89,18 @@ def test_collect_shared_images(run: Run, monkeypatch: pytest.MonkeyPatch) -> Non
     assert next(rows(root / "quarantine.jsonl"))["job_id"] == first.name
 
 
+def test_scan_rejects_changed_input(run: Run) -> None:
+    folder = run.out / "scans"
+    images = paths(run)
+    stage(run, folder, images)
+    job = next(rows(folder / "qm/jobs.jsonl"))
+    geometry = folder / "qm" / job["job_id"] / "geometry.xyz"
+    geometry.write_text("changed")
+    with pytest.raises(ValueError, match="Existing scan input differs"):
+        stage(run, folder, images)
+    assert geometry.read_text() == "changed"
+
+
 def test_scan_manifest_guards(run: Run) -> None:
     folder = run.out / "scans"
     images = paths(run)

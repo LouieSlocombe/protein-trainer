@@ -12,7 +12,7 @@ from pydantic import Field, PositiveInt
 from .config import Name, Schema
 from .fragment import samples
 from .geodesic import TOLERANCE, interpolate
-from .geometry import Array, rmsd
+from .geometry import Array, geometry_hash, rmsd
 from .orca import xyz
 from .prepare import prepared
 from .scan_geometry import fragment_bonds, validate_path
@@ -188,9 +188,7 @@ def path_images(
             "orca_major": run.cfg.reference.orca_major,
         }
         sample["variant"] = "A" if i == 0 else "B" if i == len(path) - 1 else "interior"
-        sample["geometry_hash"] = digest(
-            [sample[k] for k in ("species", "pos", "charge", "spin")]
-        )
+        sample["geometry_hash"] = geometry_hash(sample)
         records.append(sample)
     return records
 

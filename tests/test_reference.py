@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -115,6 +116,22 @@ def test_datasets(run: Run) -> None:
     with pytest.raises(ValueError, match="already expanded"):
         label(run)
     assert label(run, expand=True, budget=1)["pending"] == 0
+
+
+def test_restage_preserves_existing_inputs(pool: Run) -> None:
+    original = label(pool)
+    directory = pool.out / "qm" / jobs(pool)[0]["job_id"]
+    geometry = directory / "geometry.xyz"
+    protocol = directory / "orca.inp"
+    for path in (geometry, protocol):
+        os.utime(path, (1, 1))
+    assert label(pool) == original
+    assert geometry.stat().st_mtime == protocol.stat().st_mtime == 1
+
+    protocol.write_text("changed")
+    with pytest.raises(ValueError, match="Existing QM input differs"):
+        label(pool)
+    assert protocol.read_text() == "changed"
 
 
 def test_failed_recovery_and_budget(pool: Run) -> None:

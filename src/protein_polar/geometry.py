@@ -6,9 +6,16 @@ import numpy as np
 from ase.geometry import find_mic
 from numpy.typing import NDArray
 
-from .storage import Row
+from .storage import Row, digest
 
 type Array = NDArray[np.float64]
+
+GEOMETRY_FIELDS = ("species", "pos", "charge", "spin")
+
+
+def geometry_hash(record: Row) -> str:
+    """Hash a cluster in the field order used by existing fragment and scan IDs."""
+    return digest([record[key] for key in GEOMETRY_FIELDS])
 
 
 def image(frame: Row, state: Row, centre: int) -> Array:

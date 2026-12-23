@@ -7,7 +7,7 @@ from ase.geometry import get_dihedrals
 from scipy.spatial.distance import pdist
 
 from .discover import Discovery
-from .geometry import Array, cap, image, links, rotate, shell
+from .geometry import Array, cap, geometry_hash, image, links, rotate, shell
 from .prepare import electrons, prepared
 from .storage import Row, Run, checksum, digest, read, rows, save, save_rows
 
@@ -142,13 +142,10 @@ def family(run: Run, state: Row, frame: Row, site: Row) -> Row:
     for size, selected in (("small", small), ("large", large)):
         for variant, coord in (("A", xyz), ("B", moved)):
             geom = cluster(state, site, coord, selected)
-            geometry_hash = digest(
-                [geom[k] for k in ("species", "pos", "charge", "spin")]
-            )
             samples.append(
                 {
                     **geom,
-                    "geometry_hash": geometry_hash,
+                    "geometry_hash": geometry_hash(geom),
                     "shell": size,
                     "variant": variant,
                     "oversize": len(geom["species"]) > cfg.soft_atom_limit,
@@ -210,9 +207,7 @@ def samples(run: Run, item: Row) -> list[Row]:
     """Load the four geometries and verify their fingerprints."""
     bundle = read(run.out / "fragments" / (item["family_id"] + ".json"))
     for geom in bundle["samples"]:
-        if geom["geometry_hash"] != digest(
-            [geom[k] for k in ("species", "pos", "charge", "spin")]
-        ):
+        if geom["geometry_hash"] != geometry_hash(geom):
             raise ValueError("Fragment geometry changed")
     return list(bundle["samples"])
 
