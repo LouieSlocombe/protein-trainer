@@ -9,7 +9,6 @@ from pathlib import Path
 from ase import Atoms
 
 from .benchmark import development, score
-from .config import Experiment
 from .storage import Row, Run, checksum, digest, read, save
 
 
@@ -30,13 +29,7 @@ def atoms_for(job: Row) -> Atoms:
 
 def infer(out: Path, model: str) -> None:
     """Score a trusted local checkpoint or named foundation with mace-torch."""
-    meta = read(out / "run.json")
-    run = Run(
-        Experiment.model_validate(meta["configuration"]),
-        out,
-        out,
-        meta["identity"]["seed"],
-    )
+    run = Run.from_manifest(out)
     jobs = development(run)
     dest = out / "runs" / model
     req = read(dest / "inference.json")

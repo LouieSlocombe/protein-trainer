@@ -11,9 +11,11 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import mkstemp
-from typing import Any, BinaryIO, TypedDict
+from typing import Any, BinaryIO, Self, TypedDict
 
-from .config import Experiment, Source
+from pydantic import NonNegativeInt
+
+from .config import Experiment, Schema, Source
 
 type Row = dict[str, Any]
 
@@ -79,20 +81,44 @@ def save_rows(path: Path, records: Iterable[Row]) -> RowReceipt:
     return {"count": count, "sha256": hasher.hexdigest()}
 
 
+def _object(text: str, path: Path, number: int | None = None) -> Row:
+    """Locate errors within a document or a stream of independent records."""
+    try:
+        item = json.loads(text)
+    except json.JSONDecodeError as error:
+        line = number or error.lineno
+        raise ValueError(f"{path}:{line}:{error.colno} {error.msg}") from error
+    if not isinstance(item, dict):
+        raise ValueError(f"{path}:{number or 1} expected a JSON object")
+    return item
+
+
 def rows(path: Path) -> Iterator[Row]:
-    """Read one JSON object per line with a useful error on malformed input."""
-    with path.open() as stream:
+    """Read one JSON object per line."""
+    with path.open(encoding="utf-8") as stream:
         for number, line in enumerate(stream, 1):
-            item = json.loads(line)
-            if not isinstance(item, dict):
-                raise ValueError(f"{path}:{number} expected a JSON object")
-            yield item
+            yield _object(line, path, number)
 
 
 def read(path: Path) -> Row:
     """Read one JSON object."""
-    value: Row = json.loads(path.read_text())
-    return value
+    return _object(path.read_text(encoding="utf-8"), path)
+
+
+class _RunIdentity(Schema):
+    config_hash: str
+    seed: NonNegativeInt
+    inputs: dict[str, str]
+
+
+def _load_manifest(path: Path) -> tuple[Experiment, _RunIdentity]:
+    """Verify the saved settings before applying defaults for newly added fields."""
+    manifest = read(path)
+    identity = _RunIdentity.model_validate(manifest.get("identity"))
+    settings = manifest.get("configuration")
+    if digest(settings) != identity.config_hash:
+        raise ValueError(f"Run configuration changed in {path}. Use a new --run-dir")
+    return Experiment.model_validate(settings), identity
 
 
 @dataclass(frozen=True)
@@ -105,7 +131,7 @@ class Run:
     seed: int
 
     @classmethod
-    def open(cls, path: Path, destination: Path, seed: int) -> "Run":
+    def open(cls, path: Path, destination: Path, seed: int) -> Self:
         """Locate the project above config/ independent of the working directory."""
         parent = path.resolve().parent
         root = parent.parent if parent.name == "config" else parent
@@ -113,18 +139,25 @@ class Run:
         out = (root / destination).resolve()
         return cls(cfg, root, out, seed)
 
+    @classmethod
+    def from_manifest(cls, out: Path) -> Self:
+        """Restore a worker using only the run directory and its sealed settings."""
+        cfg, identity = _load_manifest(out / "run.json")
+        return cls(cfg, out, out, identity.seed)
+
     def set_source(self, source: Source | None) -> None:
         """Continue a raw run with the original source if none is specified."""
         path = self.out / "run.json"
         if source is not None:
             self.cfg.source = source
         elif self.cfg.source is None and path.exists():
-            saved = read(path)["configuration"].get("source")
-            if saved:
-                self.cfg.source = Source.model_validate(saved)
+            saved, _ = _load_manifest(path)
+            self.cfg.source = saved.source
 
     def seal(self, stage: str, paths: list[Path]) -> None:
         """Record the exact outputs of a completed stage."""
+        if not paths:
+            raise ValueError(f"Cannot seal {stage} without outputs")
         save(
             self.out / "checks" / f"{stage}.json",
             {str(p.relative_to(self.out)): checksum(p) for p in paths},
@@ -135,8 +168,19 @@ class Run:
         path = self.out / "checks" / f"{stage}.json"
         if not path.exists():
             return False
-        for name, expected in read(path).items():
-            if not (self.out / name).is_file() or checksum(self.out / name) != expected:
+        outputs = read(path)
+        if not outputs:
+            raise ValueError(f"Empty {stage} receipt in {path}")
+        root = self.out.resolve()
+        for name, expected in outputs.items():
+            relative = Path(name)
+            output = root / relative
+            if (
+                relative.is_absolute()
+                or not output.resolve().is_relative_to(root)
+                or not output.is_file()
+                or checksum(output) != expected
+            ):
                 raise ValueError(f"Changed {stage} output {name}. Use a new --run-dir")
         return True
 
@@ -165,33 +209,30 @@ class Run:
     def initialize(self, source_hash: str | None = None) -> None:
         """Refuse to reuse artifacts after changing the data, seed or protocol."""
         manifest = self.out / "run.json"
-        settings = self.cfg.model_dump(by_alias=True)
         if self.cfg.source and not source_hash:
             raise ValueError("Initialize raw inputs with the source stage")
-        identity = {
-            "config_hash": digest(settings),
-            "seed": self.seed,
-            "inputs": {"source": source_hash}
+        inputs = (
+            {"source": source_hash}
             if source_hash
-            else {k: checksum(p) for k, p in self.inputs.items()},
-        }
+            else {k: checksum(p) for k, p in self.inputs.items()}
+        )
         if manifest.exists():
-            prior = read(manifest)
-            saved = prior["identity"]
-            # New optional fields may be absent in a prepared-input manifest.
-            # Only accept their defaults after verifying the original digest.
+            saved, identity = _load_manifest(manifest)
             if (
-                saved["config_hash"] != digest(prior["configuration"])
-                or saved["inputs"] != identity["inputs"]
-                or saved["seed"] != self.seed
-                or Experiment.model_validate(prior["configuration"]) != self.cfg
+                saved != self.cfg
+                or identity.inputs != inputs
+                or identity.seed != self.seed
             ):
                 raise ValueError("Run inputs changed. Choose a new --run-dir")
             return
+        settings = self.cfg.model_dump(by_alias=True)
+        identity = _RunIdentity(
+            config_hash=digest(settings), seed=self.seed, inputs=inputs
+        )
         save(
             manifest,
             {
-                "identity": identity,
+                "identity": identity.model_dump(),
                 "configuration": settings,
                 "python": platform.python_version(),
                 "revision": os.getenv("PROTEIN_POLAR_REVISION"),

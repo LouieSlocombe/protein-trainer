@@ -19,7 +19,6 @@ from openmm import (
     unit,
 )
 
-from .config import Experiment
 from .storage import (
     Row,
     Run,
@@ -253,12 +252,4 @@ def simulate(run: Run, seed: int) -> Row:
 
 
 if __name__ == "__main__":
-    out = Path(sys.argv[1])
-    manifest = read(out / "run.json")
-    worker = Run(
-        Experiment.model_validate(manifest["configuration"]),
-        out,
-        out,
-        manifest["identity"]["seed"],
-    )
-    simulate(worker, int(sys.argv[2]))
+    simulate(Run.from_manifest(Path(sys.argv[1])), int(sys.argv[2]))
