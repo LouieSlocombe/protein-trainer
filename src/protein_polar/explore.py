@@ -219,8 +219,8 @@ def explore(
     path = directory / "request.json"
     panel = directory / "panel.jsonl"
     if not acquiring:
-        save_rows(panel, inputs(run, pool))
-        save(path, {**request, "panel": checksum(panel)})
+        receipt = save_rows(panel, inputs(run, pool))
+        save(path, {**request, "panel": receipt["sha256"]})
         cmds = [
             ["python", "-m", "protein_polar.explore", str(directory), m]
             for m in members

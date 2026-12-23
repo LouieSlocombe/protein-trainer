@@ -3,14 +3,13 @@
 import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 import gemmi
 
 from .config import Source
-from .storage import Row, Run, checksum, read, save, write
+from .storage import Row, Run, atomic_output, checksum, read, save, write
 
 
 def location(root: Path, source: Source) -> str:
@@ -102,12 +101,10 @@ def ingest(run: Run) -> Row:
     structure, selection = choose(data, source)
     sha = hashlib.sha256(data).hexdigest()
     run.initialize(sha)
-    folder.mkdir(parents=True, exist_ok=True)
     extension = "pdb" if structure.input_format == gemmi.CoorFormat.Pdb else "cif"
     original = folder / f"original.{extension}"
-    with NamedTemporaryFile(dir=folder, delete=False) as temp:
-        temp.write(data)
-    Path(temp.name).replace(original)
+    with atomic_output(original) as stream:
+        stream.write(data)
     selected = folder / "selected.cif"
     write(selected, [structure.make_mmcif_document().as_string()])
     meta = {

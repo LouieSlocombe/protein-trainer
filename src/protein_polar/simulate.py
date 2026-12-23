@@ -20,7 +20,17 @@ from openmm import (
 )
 
 from .config import Experiment
-from .storage import Row, Run, checksum, digest, encode, exclusive, read, save
+from .storage import (
+    Row,
+    Run,
+    atomic_output,
+    checksum,
+    digest,
+    encode,
+    exclusive,
+    read,
+    save,
+)
 
 
 def build(run: Run, seed: int, state: Row) -> Any:
@@ -132,8 +142,7 @@ def checkpoint(path: Path, sim: Any, stream: BinaryIO, info: Row) -> None:
     os.fsync(stream.fileno())
     stream.seek(0)
     header = stream.read(info["header_size"])
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("wb") as output:
+    with atomic_output(path) as output:
         np.savez(
             output,
             metadata=encode(info),
@@ -142,7 +151,6 @@ def checkpoint(path: Path, sim: Any, stream: BinaryIO, info: Row) -> None:
         )
         output.flush()
         os.fsync(output.fileno())
-    temporary.replace(path)
 
 
 def restore(path: Path, sim: Any, stream: BinaryIO, key: str, hasher: Any) -> Row:

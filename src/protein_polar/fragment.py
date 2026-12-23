@@ -222,7 +222,7 @@ def fragment(run: Run) -> Row:
     state = prepared(run)
     rejected: list[Row] = []
     index = run.out / "fragments/index.jsonl"
-    save_rows(
+    receipt = save_rows(
         index,
         (
             item
@@ -231,4 +231,4 @@ def fragment(run: Run) -> Row:
         ),
     )
     save_rows(run.out / "fragments/rejected.jsonl", rejected)
-    return {"families": sum(1 for _ in rows(index)), "rejected": len(rejected)}
+    return {"families": receipt["count"], "rejected": len(rejected)}

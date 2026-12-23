@@ -132,7 +132,8 @@ def fit(
     """Plan one seed or a family-bootstrap committee after the F0 baseline."""
     records = development(run)
     baseline = read(run.out / "runs/F0/metrics.json")
-    if baseline["data_hash"] != digest(records):
+    data_hash = digest(records)
+    if baseline["data_hash"] != data_hash:
         raise ValueError("Rebenchmark F0 on the current labels")
     if not confirmed and not run.cfg.fixture:
         raise ValueError("Confirm checkpoint energy compatibility with --confirm-e0s")
@@ -170,7 +171,7 @@ def fit(
                 "command": command,
                 "seed": seed,
                 "policy": policy,
-                "data_hash": digest(records),
+                "data_hash": data_hash,
                 "fixture": run.cfg.fixture,
                 "files": {f.name: checksum(f) for f in folder.glob("*.xyz")},
                 "sample_ids": [j["sample_id"] for j in target],

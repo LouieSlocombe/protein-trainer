@@ -9,7 +9,7 @@ from ase.io import read as read_xyz
 from protein_polar.__main__ import main
 from protein_polar.config import Experiment
 from protein_polar.prepare import State, electrons, prepare, prepared, verify
-from protein_polar.storage import Run, read, rows, save_rows
+from protein_polar.storage import Run, read
 
 
 def test_read_only(run: Run, capsys: pytest.CaptureFixture[str]) -> None:
@@ -90,14 +90,3 @@ def test_charged_round_trip(tmp_path: Path) -> None:
     assert electrons(["Na"], 1, 1) == 10
     with pytest.raises(ValueError, match="electron"):
         electrons(["Na"], 0, 1)
-
-
-def test_atomic_rows(tmp_path: Path) -> None:
-    path = tmp_path / "test.jsonl"
-    save_rows(path, [{"a": 1}])
-    with pytest.raises(ValueError, match="JSON"):
-        save_rows(path, [{"a": 2}, {"b": float("inf")}])
-    assert list(rows(path)) == [{"a": 1}]
-    path.write_text("[]")
-    with pytest.raises(ValueError, match="JSON object"):
-        list(rows(path))

@@ -10,12 +10,19 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-from typing import Any
+from tempfile import mkstemp
+from typing import Any, BinaryIO, TypedDict
 
 from .config import Experiment, Source
 
 type Row = dict[str, Any]
+
+
+class RowReceipt(TypedDict):
+    """Count and digest of the exact JSON Lines bytes published."""
+
+    count: int
+    sha256: str
 
 
 def encode(value: object) -> str:
@@ -34,17 +41,24 @@ def checksum(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def write(path: Path, chunks: Iterable[str]) -> None:
-    """Publish a file only when all chunks have been written."""
+@contextmanager
+def atomic_output(path: Path) -> Iterator[BinaryIO]:
+    """Publish a completed file by renaming it within its destination directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
-        tmp = Path(stream.name)
-        try:
-            stream.writelines(chunks)
-            stream.close()
-            tmp.replace(path)
-        finally:
-            tmp.unlink(missing_ok=True)
+    fd, name = mkstemp(dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            yield stream
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def write(path: Path, chunks: Iterable[str]) -> None:
+    """Write UTF-8 text without exposing partial output."""
+    with atomic_output(path) as stream:
+        stream.writelines(chunk.encode() for chunk in chunks)
 
 
 def save(path: Path, value: object) -> None:
@@ -52,9 +66,17 @@ def save(path: Path, value: object) -> None:
     write(path, [encode(value), "\n"])
 
 
-def save_rows(path: Path, records: Iterable[Row]) -> None:
-    """Stream a JSON Lines manifest to disk."""
-    write(path, (encode(item) + "\n" for item in records))
+def save_rows(path: Path, records: Iterable[Row]) -> RowReceipt:
+    """Stream a manifest and compute its receipt in a single pass."""
+    hasher = hashlib.sha256()
+    count = 0
+    with atomic_output(path) as stream:
+        for item in records:
+            line = (encode(item) + "\n").encode()
+            stream.write(line)
+            hasher.update(line)
+            count += 1
+    return {"count": count, "sha256": hasher.hexdigest()}
 
 
 def rows(path: Path) -> Iterator[Row]:

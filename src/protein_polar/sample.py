@@ -106,14 +106,13 @@ def sample(run: Run, *, submit: bool = False, poll: float = 30) -> Row:
         directory = run.out / f"trajectories/{replica}"
         path = directory / "frames.jsonl"
         done = directory / "complete.json"
-        if not (
-            done.exists() and path.exists() and read(done)["sha256"] == checksum(path)
-        ):
-            save_rows(path, frames(run, state, replica))
-            with path.open() as stream:
-                count = sum(1 for _ in stream)
-            save(done, {"count": count, "sha256": checksum(path)})
-        counts[str(replica)] = read(done)["count"]
+        receipt = read(done) if done.is_file() and path.is_file() else None
+        if receipt is None or receipt["sha256"] != checksum(path):
+            published = save_rows(path, frames(run, state, replica))
+            save(done, published)
+            counts[str(replica)] = published["count"]
+        else:
+            counts[str(replica)] = receipt["count"]
         if run.cfg.source and counts[str(replica)] != run.cfg.sampling.schedule()[1]:
             raise ValueError("Imported frame count differs from the simulated schedule")
     return {"frames": counts, "length_unit": "angstrom"}
