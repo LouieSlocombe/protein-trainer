@@ -45,7 +45,7 @@ def interrupted(directory: Path, index: int, reason: str) -> None:
         attempt = directory / f"attempt_{index:02d}"
         attempt.mkdir(exist_ok=True)
         path = attempt / "status.json"
-        if not path.exists():
+        if not path.exists() and not (attempt / "accepted.json").exists():
             save(
                 path,
                 {

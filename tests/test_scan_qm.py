@@ -5,7 +5,7 @@ import pytest
 
 from protein_polar.orca import HARTREE_EV
 from protein_polar.scan_qm import collect_scan, stage
-from protein_polar.storage import Row, Run, digest, rows, save_rows
+from protein_polar.storage import Row, Run, digest, exclusive, read, rows, save_rows
 from protein_polar.workflow import run_orca
 
 
@@ -81,12 +81,47 @@ def test_collect_shared_images(run: Run, monkeypatch: pytest.MonkeyPatch) -> Non
     ]
     assert not (run.out / "qm").exists()
     assert not (run.out / "data").exists()
+    grad.write_text(grad.read_text() + "# extra comment\n")
+    assert collect_scan(run, folder)["quarantined"] == 2
     grad.write_text("invalid")
     report = collect_scan(run, folder)
     assert report["quarantined"] == 2
     assert report["failed_attempts"] == 1
     assert report["complete_scans"] == 0
     assert next(rows(root / "quarantine.jsonl"))["job_id"] == first.name
+
+
+@pytest.mark.usefixtures("stub")
+def test_scan_recovers_only_after_worker_exits(run: Run) -> None:
+    run.cfg.fixture = False
+    folder = run.out / "scans"
+    images = paths(run)
+    save_rows(folder / "images.jsonl", images)
+    stage(run, folder, images)
+    job = next(rows(folder / "qm/jobs.jsonl"))
+    directory = folder / "qm" / job["job_id"]
+    attempt = directory / "attempt_00"
+    with exclusive(directory / "worker.lock"):
+        attempt.mkdir()
+        with pytest.raises(ValueError, match="already active"):
+            stage(run, folder, images)
+        assert not (attempt / "status.json").exists()
+
+    launch = stage(run, folder, images)
+    assert launch["pending"] == launch["batch"]["tasks"] == 3
+    assert read(attempt / "status.json")["timing_unknown"]
+    run_orca(directory, 1)
+    result = collect_scan(run, folder)
+    assert result["failed_attempts"] == 1
+    assert result["accepted"] == 2
+    assert stage(run, folder, images)["pending"] == 2
+
+    # A missing status after acceptance indicates damage, not a lost worker.
+    status = directory / "attempt_01/status.json"
+    status.unlink()
+    stage(run, folder, images)
+    assert not status.exists()
+    assert collect_scan(run, folder)["quarantined"] == 2
 
 
 def test_scan_rejects_changed_input(run: Run) -> None:

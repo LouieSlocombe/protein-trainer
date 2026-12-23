@@ -4,71 +4,21 @@ import math
 from collections import defaultdict
 from pathlib import Path
 
-from .fragment import samples
-from .orca import PROTOCOL, parse, render, xyz
-from .storage import Row, Run, digest, read, rows, save_rows, write
+from .collect import account, inspect_job
+from .jobs import jobs, preflight, protocol_id, staged_jobs
+from .orca import parse, render, xyz
+from .storage import Row, Run, read, save_rows, write
 from .workflow import batch, orca_ranks
 
-
-def protocol_id(run: Run) -> str:
-    """Identify the reference method independently of the job queue."""
-    major = run.cfg.reference.orca_major
-    return digest(
-        [
-            major,
-            PROTOCOL,
-            run.cfg.reference.model_dump(
-                exclude={"orca_major", "max_retries", "max_accepted_pilot_labels"}
-            ),
-        ]
-    )
-
-
-def jobs(run: Run, round_id: int = 0) -> list[Row]:
-    """Bind selection, geometry and protocol to immutable calculation IDs."""
-    major = run.cfg.reference.orca_major
-    protocol = protocol_id(run)
-    selected = list(rows(run.out / f"selection/round_{round_id:02d}.jsonl"))
-    expected = run.cfg.exploration.labels_per_round if round_id else run.cfg.labels
-    if 4 * len(selected) != expected or len({r["family_id"] for r in selected}) != len(
-        selected
-    ):
-        raise ValueError("Selection and label budget differ")
-    work = []
-    for item in selected:
-        if run.cfg.sampling.split(item["replica"]) != item["split"] or (
-            round_id and item["split"] != "train"
-        ):
-            raise ValueError("Invalid acquisition or split")
-        for sample in samples(run, item):
-            job_id = digest([protocol, sample["geometry_hash"]])
-            sample_id = "s_" + digest([item["family_id"], job_id])
-            work.append(
-                {
-                    **item,
-                    **sample,
-                    "round": round_id,
-                    "protocol_id": protocol,
-                    # Existing ORCA 6 manifests must still match on resume.
-                    **({"orca_major": major} if major != 6 else {}),
-                    "job_id": job_id,
-                    "sample_id": sample_id,
-                    "fixture": run.cfg.fixture,
-                }
-            )
-    if len({j["job_id"] for j in work}) != expected:
-        raise ValueError("Duplicate geometry in selected labels")
-    return work
-
-
-def preflight(work: list[Row]) -> list[Row]:
-    """Take one complete training family per replica first, up to three."""
-    train = [j for j in work if j["split"] == "train"]
-    first: dict[int, str] = {}
-    for job in train:
-        first.setdefault(job["replica"], job["family_id"])
-    order = list(dict.fromkeys([*first.values(), *(j["family_id"] for j in train)]))
-    return [j for j in train if j["family_id"] in order[:3]]
+__all__ = [
+    "attempt_number",
+    "jobs",
+    "label",
+    "preflight",
+    "protocol_id",
+    "retryable",
+    "stage_job",
+]
 
 
 def retryable(attempt: Path, error: Exception) -> bool:
@@ -128,6 +78,32 @@ def stage_job(run: Run, job: Row, *, context: str = "QM") -> list[str] | None:
     return ["python", "-m", "protein_polar.workflow", str(directory), str(attempt)]
 
 
+def _check_budget(
+    run: Run, work: list[Row], round_id: int, budget: float | None
+) -> None:
+    """Recheck archived attempts before staging an expansion or round retry."""
+    if budget is None or not math.isfinite(budget) or budget <= 0:
+        raise ValueError("Supply a positive --budget-core-hours")
+    if not (run.out / "qm/cost.json").is_file():
+        raise ValueError("Collect the preflight before expanding")
+    pilot = jobs(run) if round_id else work
+    staged = staged_jobs(run, 0, pilot)
+    results = [inspect_job(run, job, []) for job in staged]
+    costs = account(run, results, pilot=pilot)
+    if not costs["preflight_complete"]:
+        raise ValueError("Complete the preflight before approving the expansion budget")
+    estimate = costs["forecast_core_hours"]
+    if round_id:
+        current = [inspect_job(run, job, []) for job in work]
+        spent = sum(job["core_hours"] for job in current)
+        remaining = sum(job["status"] != "accepted" for job in current)
+        estimate = spent + costs["mean_core_hours"] * remaining
+    if estimate > budget:
+        raise ValueError(
+            f"Forecast of {estimate:g} core-hours exceeds --budget-core-hours"
+        )
+
+
 def label(
     run: Run,
     *,
@@ -137,32 +113,22 @@ def label(
     round_id: int = 0,
 ) -> Row:
     """Stage inputs for preflight or an explicitly budgeted expansion."""
+    if run.cfg.fixture and submit:
+        raise ValueError("Fixture jobs cannot be submitted")
     if not 0 <= round_id <= run.cfg.exploration.max_rounds_before_review:
         raise ValueError("Round outside configured review window")
     work = jobs(run, round_id)
     root = run.out / "qm"
     manifest = root / f"round_{round_id:02d}.jsonl"
     if round_id or expand:
-        costs = read(root / "cost.json")
-        estimate = (
-            costs["forecast_core_hours"]
-            if not round_id
-            else costs["mean_core_hours"] * len(work)
-        )
-        if (
-            not costs["preflight_complete"]
-            or budget is None
-            or not math.isfinite(budget)
-            or budget <= 0
-            or estimate > budget
-        ):
-            raise ValueError(
-                "Complete the preflight and supply a sufficient --budget-core-hours"
-            )
+        if round_id and manifest.exists():
+            staged_jobs(run, round_id, work)
+        _check_budget(run, work, round_id, budget)
     else:
-        work = preflight(work)
-        if manifest.exists() and len(list(rows(manifest))) > len(work):
+        initial = preflight(work)
+        if manifest.exists() and staged_jobs(run, 0, work) != initial:
             raise ValueError("Pilot already expanded. Use --expand")
+        work = initial
     queues: dict[str, list[list[str]]] = defaultdict(list)
     for job in work:
         command = stage_job(run, job)
@@ -172,7 +138,7 @@ def label(
             )
             queues[group].append(command)
     save_rows(manifest, work)
-    if run.cfg.fixture and not submit:
+    if run.cfg.fixture:
         return {
             "planned": len(work),
             "pending": sum(map(len, queues.values())),

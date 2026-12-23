@@ -7,6 +7,7 @@ from io import StringIO
 from pathlib import Path
 
 from .collect import inspect_job
+from .execution import recover
 from .geometry import GEOMETRY_FIELDS, geometry_hash
 from .label import protocol_id, stage_job
 from .storage import Row, Run, digest, rows, save_rows, write
@@ -56,6 +57,7 @@ def stage(run: Run, folder: Path, images: list[Row]) -> Row:
     manifest = scan.out / "qm/jobs.jsonl"
     if manifest.exists() and list(rows(manifest)) != jobs:
         raise ValueError("Scan jobs differ from the existing manifest")
+    recover(scan, jobs)
     commands = [
         command
         for job in jobs

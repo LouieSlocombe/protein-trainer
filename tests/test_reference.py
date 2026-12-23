@@ -134,6 +134,42 @@ def test_restage_preserves_existing_inputs(pool: Run) -> None:
     assert protocol.read_text() == "changed"
 
 
+def test_changed_gradient_cannot_replace_an_accepted_force(pool: Run) -> None:
+    label(pool)
+    fixture_batch(pool)
+    first = next(rows(pool.out / "data/manifest.jsonl"))
+    path = Path(first["raw_output_path"]).with_suffix(".engrad")
+    lines = path.read_text().splitlines()
+    lines[lines.index("# Gradient") + 1] = "0.581"
+    path.write_text("\n".join(lines) + "\n")
+
+    assert collect(pool)["accepted"] == 11
+    after = next(rows(pool.out / "data/manifest.jsonl"))
+    assert after["status"] == "quarantined"
+    assert "REF_forces" not in after
+    assert (
+        "orca.engrad changed" in next(rows(pool.out / "qm/quarantine.jsonl"))["reason"]
+    )
+    assert collect(pool)["accepted"] == 11
+
+
+@pytest.mark.parametrize(
+    "filename", ["geometry.xyz", "orca.inp", "orca.out", "status.json"]
+)
+def test_archive_checks_original_bytes(pool: Run, filename: str) -> None:
+    label(pool)
+    fixture_batch(pool)
+    first = next(rows(pool.out / "data/manifest.jsonl"))
+    path = Path(first["raw_output_path"]).with_name(filename)
+    # The text parser ignores line ending changes. The receipt must detect them.
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    result = collect(pool)
+    assert result["accepted"] == 11
+    assert filename in next(rows(pool.out / "qm/quarantine.jsonl"))["reason"]
+    expected_unknown = 1 if filename == "status.json" else 0
+    assert result["cost"]["jobs_with_unknown_timing"] == expected_unknown
+
+
 def test_failed_recovery_and_budget(pool: Run) -> None:
     with pytest.raises(ValueError, match="before collect"):
         collect(pool)

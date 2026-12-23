@@ -8,9 +8,9 @@ import numpy as np
 from ase import Atoms
 from ase.io import write as write_ase
 
-from .label import jobs, preflight
+from .jobs import jobs, preflight, staged_jobs
 from .orca import parse
-from .storage import Row, Run, digest, read, rows, save, save_rows, write
+from .storage import Row, Run, checksum, digest, read, save, save_rows, write
 
 
 def fingerprint(species: list[str], pos: list[list[float]]) -> str:
@@ -38,6 +38,25 @@ def extxyz(job: Row) -> str:
     return stream.getvalue()
 
 
+def _verified_result(job: Row, attempt: Path, expected: Row | None) -> Row:
+    """Seal raw files on first acceptance and reject edits, even if still valid."""
+    data = parse(job, attempt)
+    hashes = {
+        "geometry.xyz": checksum(attempt / "geometry.xyz"),
+        "orca.inp": checksum(attempt / "orca.inp"),
+        "orca.out": data["output_hash"],
+        "orca.engrad": data["gradient_hash"],
+    }
+    if expected is None:
+        hashes["status.json"] = checksum(attempt / "status.json")
+        save(attempt / "accepted.json", hashes)
+    else:
+        for name, value in hashes.items():
+            if expected.get(name) != value:
+                raise ValueError(f"Archived {name} changed after acceptance")
+    return data
+
+
 def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
     """Preserve all attempts and quarantine failures with specific reasons."""
     directory = run.out / "qm" / job["job_id"]
@@ -46,16 +65,23 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
     result: Row = {"status": "pending"}
     for attempt in sorted(directory.glob("attempt_*")):
         status = attempt / "status.json"
-        if not status.is_file():
-            break
+        receipt = attempt / "accepted.json"
         try:
+            expected = read(receipt) if receipt.exists() else None
+            if expected is None and not status.is_file():
+                break
+            if expected is not None and (
+                not status.is_file() or checksum(status) != expected.get("status.json")
+            ):
+                unknown = True
+                raise ValueError("Archived status.json changed after acceptance")
             timing = read(status)
             unknown |= timing.get("timing_unknown", False)
             hours = timing["cores"] * timing["elapsed_s"] / 3600
             if not np.isfinite(hours) or hours < 0:
                 raise ValueError("Invalid core-hours")
             total += hours
-            data = parse(job, attempt)
+            data = _verified_result(job, attempt, expected)
         except (ValueError, OSError, KeyError, TypeError) as error:
             failures.append(
                 {"job_id": job["job_id"], "attempt": str(attempt), "reason": str(error)}
@@ -71,9 +97,10 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
     return {**job, **result, "core_hours": total, "timing_unknown": unknown}
 
 
-def account(run: Run, results: list[Row]) -> Row:
+def account(run: Run, results: list[Row], *, pilot: list[Row] | None = None) -> Row:
     """Estimate total pilot cost by atom-count bins, including failed attempts."""
-    pilot = jobs(run)
+    if pilot is None:
+        pilot = jobs(run)
     check = {j["job_id"] for j in preflight(pilot)}
     measured = [j for j in results if not j["round"]]
     accepted = {j["job_id"] for j in measured if j["status"] == "accepted"}
@@ -127,10 +154,7 @@ def collect(run: Run) -> Row:
     for path in sorted(root.glob("round_*.jsonl")):
         round_id = int(path.stem.removeprefix("round_"))
         expected = jobs(run, round_id)
-        staged = list(rows(path))
-        if staged != expected and (round_id or staged != preflight(expected)):
-            raise ValueError("QM manifest differs from selection")
-        for job in staged:
+        for job in staged_jobs(run, round_id, expected):
             if run.cfg.sampling.split(job["replica"]) != job["split"]:
                 raise ValueError("Replica split mismatch in job manifest")
             records.append(inspect_job(run, job, failures))
