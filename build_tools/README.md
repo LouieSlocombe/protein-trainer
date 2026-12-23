@@ -1,12 +1,26 @@
 # CPU development environment
 
-Run these commands from the repository root.
+Run from the repository root on a POSIX system. The workflow uses file locks
+and Bash launchers. The Conda environment includes the development tools.
 
 ```bash
 conda env create -f build_tools/environment.yml
 conda activate protein-polar
 python -m pip install --no-build-isolation --no-deps -e .
+```
+
+Alternatively, in a clean Python 3.12+ virtual environment with pip 25.1 or
+newer, install the project and its development dependency group together.
+
+```bash
+python -m pip install --group dev -e .
+```
+
+## Local checks
+
+```bash
 export OPENMM_CPU_THREADS=1 OPENMM_DEFAULT_PLATFORM=CPU
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 ruff check .
 ruff format --check .
 mypy
@@ -14,9 +28,9 @@ pytest
 python -m build --no-isolation
 ```
 
-Conda manages the environment. The editable install registers the local package
-and its entry point. Record an exact platform-specific environment for each
-campaign with `conda list --explicit > work/conda-spec.txt` after creating
+The editable install registers the local package and its entry point. For a
+Conda campaign, record the platform-specific environment with
+`conda list --explicit > work/conda-spec.txt` after creating
 `work/`. Check that private channel URLs contain no credentials before sharing.
 Keep ORCA and the GPU software on the machines where they will run.
 

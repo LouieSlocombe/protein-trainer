@@ -16,7 +16,7 @@ authors = [
 keywords = ["molecular-dynamics", "mace", "proteins"]
 classifiers = [
   "Development Status :: 3 - Alpha",
-  "Operating System :: OS Independent",
+  "Operating System :: POSIX",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
@@ -26,26 +26,14 @@ classifiers = [
 dependencies = [
   "ase>=3.26",
   "gemmi>=0.7.3,<0.8",
-  "numpy>=2.3",
-  "scipy>=1.16",
-  "reactiontools>=1.1,<2",
-  "openmm>=8.4",
-  "pdbfixer>=1.12,<2",
   "mdtraj>=1.11",
+  "numpy>=2.3",
+  "openmm>=8.4,<9",
+  "pdbfixer>=1.12,<2",
   "pydantic>=2.12",
   "pyyaml>=6.0",
-]
-
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.data-files]
-"share/protein-polar/config" = ["config/demo.yaml","config/protein.yaml","config/smoke.yaml"]
-"share/protein-polar/tests/fixtures" = [
-  "tests/fixtures/state.yaml",
-  "tests/fixtures/peptide.pdb",
-  "tests/fixtures/topology.pdb",
-  "tests/fixtures/replica_*.dcd",
+  "reactiontools>=1.1,<2",
+  "scipy>=1.16",
 ]
 
 [project.scripts]
@@ -55,6 +43,34 @@ protein-polar = "protein_polar.__main__:cli"
 Homepage = "https://github.com/LouieSlocombe/protein-trainer"
 Issues = "https://github.com/LouieSlocombe/protein-trainer/issues"
 Repository = "https://github.com/LouieSlocombe/protein-trainer"
+
+[dependency-groups]
+dev = [
+  "build",
+  "mypy>=1.19",
+  "pytest>=9.1",
+  "pytest-cov>=7",
+  "ruff>=0.16",
+  "setuptools>=77",
+  "types-PyYAML",
+  "wheel",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.data-files]
+"share/protein-polar/config" = [
+  "config/demo.yaml",
+  "config/protein.yaml",
+  "config/smoke.yaml",
+]
+"share/protein-polar/tests/fixtures" = [
+  "tests/fixtures/state.yaml",
+  "tests/fixtures/peptide.pdb",
+  "tests/fixtures/topology.pdb",
+  "tests/fixtures/replica_*.dcd",
+]
 
 [tool.pytest]
 minversion = "9.1"
@@ -136,6 +152,11 @@ select = [
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
+[tool.ruff.lint.pylint]
+max-args = 8
+max-branches = 15
+max-returns = 8
+
 [tool.mypy]
 untyped_calls_exclude = ["ase"]
 files = ["src", "tests"]
@@ -158,11 +179,14 @@ enable_error_code = [
 ]
 pretty = true
 
-[tool.ruff.lint.pylint]
-max-args = 8
-max-branches = 15
-max-returns = 8
-
 [[tool.mypy.overrides]]
-module = ["pdbfixer.*","openmm.*", "mdtraj.*", "ase.*", "scipy.*", "mace.*", "turbomace.*"]
+module = [
+  "ase.*",
+  "mace.*",
+  "mdtraj.*",
+  "openmm.*",
+  "pdbfixer.*",
+  "scipy.*",
+  "turbomace.*",
+]
 ignore_missing_imports = true

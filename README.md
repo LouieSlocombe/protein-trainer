@@ -1,27 +1,61 @@
 # protein-polar
 
-A Conda-based implementation of the [MACE-POLAR experiment plan](MACE_POLAR_Protein_Fine_Tuning_Plan.md)
+An implementation of the [MACE-POLAR experiment plan](MACE_POLAR_Protein_Fine_Tuning_Plan.md)
 for soluble proteins. Start with a local PDB or mmCIF file, an RCSB accession,
 or a mapped OpenMM topology and periodic DCDs. The workflow prepares the
 protein, generates solvated replicas, selects paired fragments and collects
 ORCA energies and forces. The development objective is to measure matched
 energy differences and physical core forces. Blind evaluation stays disabled.
 
+## Quick start
+
+Use Python 3.12 or newer on a POSIX system. From the repository root, run
+the synthetic example to check the installation without ORCA or a GPU.
+
 ```bash
 conda env create -f build_tools/environment.yml
 conda activate protein-polar
 python -m pip install --no-build-isolation --no-deps -e .
+protein-polar --help
 protein-polar run --pdb tests/fixtures/peptide.pdb --dry-run
 protein-polar demo
 ```
 
-Open [the demo report](work/demo/reports/decision.md) after running the example.
-The bundled peptide uses five DCDs and produces twenty synthetic labels.
+The demo uses five bundled DCDs and produces twenty synthetic labels. Open
+`work/demo/reports/decision.md` to review the result. Run
+`protein-polar scan --help` or substitute another stage name to see its
+options and output location.
+For pip installation and local checks, see [CPU development](build_tools/README.md).
 
-All paths are relative to the directory containing `config/` unless absolute.
-A dry run prints the resolved inputs, missing files, dependency, counts and
-output without creating run artifacts. Use a new run directory if the input
-files, settings or seed change. See [CPU development](build_tools/README.md).
+Relative paths resolve from the parent of `config/` for the bundled profiles.
+For a custom YAML outside a directory named `config`, they resolve from the
+YAML file's directory. A dry run prints a JSON plan without creating artifacts.
+Use a new run directory if the input files, settings or seed change.
+
+| Starting point | Guide |
+| --- | --- |
+| PDB, mmCIF or RCSB accession | [Prepare and sample](#from-a-structure-to-labels) |
+| Mapped topology and trajectories | [Import prepared inputs](#prepared-input-contract) |
+| Selected families | [Stage and collect reference calculations](#reference-calculations) |
+| Training fragments | [Preview geodesic scans](#geodesic-scans) |
+| Collected labels | [Benchmark and train](#benchmarks-and-training) |
+| Existing run directory | [Resume after upgrading](#resuming-after-an-upgrade) |
+
+## Resuming after an upgrade
+
+- Standalone commands and `run` share stage checks under `checks/`. Keep
+  checked files inside the run directory. Older outputs without checks
+  cannot be verified retroactively. Each accepted reference attempt now
+  has an `accepted.json` checksum record. For older attempts the first
+  successful inspection establishes the baseline.
+- Fresh selections can differ from earlier versions. The selector uses
+  stable per-class random draws, matches controls to the final quotas and
+  measures water and ion contacts against their partners. Use a fresh run
+  directory to regenerate fragments and selections together.
+- Regenerate old inference launchers with `protein-polar benchmark`. Each
+  launcher now identifies a specific request. Keep local checkpoint files
+  accessible for verification. A new request under an existing model name
+  makes the old results stale until the new benchmark finishes.
 
 ## From a structure to labels
 
@@ -189,8 +223,11 @@ includes the first 12 accepted jobs. Explicit expansion stages the other 228
 under the default configuration. The 48 blind labels and their manifest stay
 under `reserved/`. No blind scoring command is provided. The cost forecast
 uses means per 50 atoms and the overall mean for unmeasured bins. Review
-those extrapolations before expansion. The budget checks projected cost and
-cannot enforce a scheduler spending cap.
+those extrapolations before expansion. Staging rechecks the preflight against
+the archived attempts. For acquisition rounds, the budget includes measured
+spending on the round, including failures, plus the forecast for remaining
+jobs. Unknown timings can leave costs understated. The budget check cannot
+enforce a scheduler spending cap.
 
 ### Opt-in real ORCA check
 
@@ -275,8 +312,10 @@ protein-polar collect-scan "${opts[@]}"
 `energies.csv` gives the coordinate, status, total energy and energy relative
 to image zero for each path. Missing energies stay blank. `results.jsonl`
 also includes forces and provenance. Inspect `qm/quarantine.jsonl` for failed
-attempts. Rerun the same scan command to stage remaining jobs. The original
-pilot labels and blind set stay separate.
+attempts. Rerun the same scan command to stage remaining jobs. The worker
+lock protects active calculations and interrupted attempts count against
+the retry limit. Check the scheduler for manually queued arrays before
+resubmitting. The original pilot labels and blind set stay separate.
 
 ## Benchmarks and training
 
@@ -305,7 +344,9 @@ families. The validation file is fixed. Replay extended XYZ requires the same
 unreferenced label convention, `REF_energy`, `REF_forces`, `charge`, `spin`,
 `protocol_id`, independent `sample_id`, `frame_id`, `family_id` and
 `split=replay`. Check independent provenance manually in addition to the
-automatic identity and geometry checks.
+automatic identity and geometry checks. Replay checks include unselected
+validation and blind candidates from the fragment index. Training manifests
+record the replay sample, frame and family identifiers.
 
 Alternatively pass `benchmark --model NAME --predictions FILE.jsonl` to
 import exactly one row per development sample with `sample_id`,
