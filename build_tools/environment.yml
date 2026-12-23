@@ -9,7 +9,7 @@ dependencies:
   - python-build
   - wheel
   - numpy>=2.3
-  - scipy>=1.15
+  - scipy>=1.16
   - pydantic>=2.12
   - pyyaml>=6.0
   - ase>=3.26
@@ -25,3 +25,4 @@ dependencies:
   - pip:
       - openmm>=8.4,<9
       - pdbfixer>=1.12,<2
+      - reactiontools>=1.1,<2
