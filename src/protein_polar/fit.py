@@ -8,24 +8,46 @@ from ase.io import iread
 
 from .benchmark import checked_benchmark, development
 from .collect import extxyz, fingerprint
+from .fragment import samples
+from .jobs import identifiers
 from .prepare import electrons
-from .storage import Row, Run, checksum, digest, read, save, write
+from .storage import Row, Run, checksum, digest, read, rows, save, write
 from .workflow import batch
+
+
+def _replay_exclusions(run: Run, protocol: str) -> set[str]:
+    """Cover unselected held-out candidates without reading any reserved labels."""
+    blocked = set(read(run.out / "data/exclusions.json")["tokens"])
+    run.complete("fragment")
+    for item in rows(run.out / "fragments/index.jsonl"):
+        split = run.cfg.sampling.split(item["replica"])
+        if item["split"] != split:
+            raise ValueError("Replay exclusion split differs from the replica")
+        if split == "train":
+            continue
+        family = item["family_id"]
+        blocked.update((digest(item["frame_id"]), digest(family)))
+        for sample in samples(run, item):
+            _, sample_id = identifiers(protocol, family, sample["geometry_hash"])
+            blocked.add(digest(sample_id))
+            blocked.add(fingerprint(sample["species"], sample["pos"]))
+    return blocked
 
 
 def replay_data(run: Run, path: Path, protocol: str) -> list[Row]:
     """Check replay provenance, physical units and exclusion tokens."""
     if (run.root / path).resolve().is_relative_to(run.out / "reserved"):
         raise ValueError("Reserved inputs cannot be used for replay")
-    blocked = set(read(run.out / "data/exclusions.json")["tokens"])
+    blocked = _replay_exclusions(run, protocol)
     replay = []
     for atoms in iread(run.root / path, format="extxyz"):
         info = atoms.info
         symbols = atoms.get_chemical_symbols()
         pos = atoms.positions.tolist()
         forces = atoms.arrays.get("REF_forces")
+        geometry = fingerprint(symbols, pos)
         tokens = {
-            fingerprint(symbols, pos),
+            geometry,
             *(digest(info.get(k)) for k in ("sample_id", "frame_id", "family_id")),
         }
         if (
@@ -47,7 +69,7 @@ def replay_data(run: Run, path: Path, protocol: str) -> list[Row]:
                 "Replay overlap, missing provenance or incompatible labels"
             )
         electrons(symbols, int(info["charge"]), int(info["spin"]))
-        blocked.update({digest(info["sample_id"]), fingerprint(symbols, pos)})
+        blocked.update({digest(info["sample_id"]), geometry})
         replay.append(
             {
                 "species": symbols,
@@ -55,6 +77,9 @@ def replay_data(run: Run, path: Path, protocol: str) -> list[Row]:
                 "REF_forces": forces.tolist(),
                 "REF_energy": float(info["REF_energy"]),
                 "sample_id": str(info["sample_id"]),
+                "frame_id": str(info["frame_id"]),
+                "family_id": str(info["family_id"]),
+                "split": "replay",
                 "charge": int(info["charge"]),
                 "spin": int(info["spin"]),
             }
@@ -180,6 +205,11 @@ def fit(
                 "fixture": run.cfg.fixture,
                 "files": {f.name: checksum(f) for f in folder.glob("*.xyz")},
                 "sample_ids": [j["sample_id"] for j in target],
+                "replay_sources": [
+                    {key: j[key] for key in ("sample_id", "frame_id", "family_id")}
+                    for j in (replay if policy == "multihead" else target)
+                    if j["split"] == "replay"
+                ],
             },
         )
         commands.append(command)

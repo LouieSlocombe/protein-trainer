@@ -10,8 +10,10 @@ from ase.io import write as write_xyz
 from protein_polar.benchmark import EV_KCAL_MOL, benchmark, development, score
 from protein_polar.demo import demo, mock_predictions
 from protein_polar.fit import fit, replay_data
+from protein_polar.fragment import samples
 from protein_polar.inference import infer
-from protein_polar.storage import Run, digest, read, save, save_rows
+from protein_polar.jobs import protocol_id
+from protein_polar.storage import Run, digest, read, rows, save, save_rows
 from protein_polar.validate import validate
 
 
@@ -126,6 +128,42 @@ def test_benchmark_integrity(pilot: Run, filename: str) -> None:
         fit(pilot, "target", None)
 
 
+@pytest.mark.parametrize("overlap", ["frame_id", "family_id", "geometry"])
+def test_replay_excludes_unselected_held_out_candidates(run: Run, overlap: str) -> None:
+    run.cfg.sampling.split_by_replica = {
+        "train": [505, 202, 303],
+        "validation": [404],
+        "blind_test": [101],
+    }
+    demo(run)
+    (run.out / "reserved").rename(run.out / "offline")
+    parent = next(
+        r
+        for r in rows(run.out / "selection/audit.jsonl")
+        if r["split"] == "blind_test" and not r["selected"]
+    )
+    sample = samples(run, parent)[0]
+    atoms = Atoms(sample["species"], positions=sample["pos"])
+    atoms.info.update(
+        split="replay",
+        protocol_id=protocol_id(run),
+        REF_energy=-1.0,
+        frame_id="other_frame",
+        family_id="other_family",
+        sample_id="other_sample",
+        charge=sample["charge"],
+        spin=sample["spin"],
+    )
+    if overlap != "geometry":
+        atoms.positions[0, 0] += 0.1
+        atoms.info[overlap] = parent[overlap]
+    atoms.new_array("REF_forces", np.zeros_like(atoms.positions))
+    path = run.out / "replay.xyz"
+    write_xyz(path, atoms, format="extxyz")
+    with pytest.raises(ValueError, match="Replay overlap"):
+        replay_data(run, path, protocol_id(run))
+
+
 def test_replay_and_training(pilot: Run) -> None:
     train = development(pilot)
     protocol = train[0]["protocol_id"]
@@ -162,6 +200,9 @@ def test_replay_and_training(pilot: Run) -> None:
             next(a.split("=", 1)[1] for a in cmd if a.startswith("--work_dir"))
         )
         assert len(list(iread(folder / "train.xyz"))) == count
+        sources = read(folder / "training.json")["replay_sources"]
+        assert {item["frame_id"] for item in sources} == {f"rx_{i}" for i in range(4)}
+        assert {item["family_id"] for item in sources} == {f"rf_{i}" for i in range(4)}
         files.append((folder / "valid.xyz").read_bytes())
         assert "blind" not in " ".join(cmd)
     assert files[0] == files[1]

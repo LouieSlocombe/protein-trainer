@@ -21,6 +21,12 @@ def protocol_id(run: Run) -> str:
     )
 
 
+def identifiers(protocol: str, family_id: str, geometry_hash: str) -> tuple[str, str]:
+    """Derive job and sample IDs for both selected and held-out candidates."""
+    job_id = digest([protocol, geometry_hash])
+    return job_id, "s_" + digest([family_id, job_id])
+
+
 def jobs(run: Run, round_id: int = 0) -> list[Row]:
     """Bind selection, geometry and protocol to immutable calculation IDs."""
     major = run.cfg.reference.orca_major
@@ -38,8 +44,9 @@ def jobs(run: Run, round_id: int = 0) -> list[Row]:
         ):
             raise ValueError("Invalid acquisition or split")
         for sample in samples(run, item):
-            job_id = digest([protocol, sample["geometry_hash"]])
-            sample_id = "s_" + digest([item["family_id"], job_id])
+            job_id, sample_id = identifiers(
+                protocol, item["family_id"], sample["geometry_hash"]
+            )
             work.append(
                 {
                     **item,
