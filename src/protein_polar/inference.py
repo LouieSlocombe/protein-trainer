@@ -8,8 +8,8 @@ from pathlib import Path
 
 from ase import Atoms
 
-from .benchmark import development, score
-from .storage import Row, Run, checksum, digest, read, save
+from .benchmark import development, inference_request, score
+from .storage import Row, Run, digest, save
 
 
 def atoms_for(job: Row) -> Atoms:
@@ -27,16 +27,12 @@ def atoms_for(job: Row) -> Atoms:
     )
 
 
-def infer(out: Path, model: str) -> None:
+def infer(out: Path, model: str, request_hash: str | None = None) -> None:
     """Score a trusted local checkpoint or named foundation with mace-torch."""
     run = Run.from_manifest(out)
     jobs = development(run)
     dest = out / "runs" / model
-    req = read(dest / "inference.json")
-    if req["data_hash"] != digest(jobs) or (
-        req["sha256"] and checksum(Path(req["checkpoint"])) != req["sha256"]
-    ):
-        raise ValueError("Prediction inputs have changed")
+    req = inference_request(dest, digest(jobs), request_hash)
     device = os.getenv("POLAR_DEVICE", "cuda")
     calc = import_module("mace.calculators").mace_polar(
         model=req["checkpoint"],
@@ -56,7 +52,7 @@ def infer(out: Path, model: str) -> None:
                 "forces_eV_A": atoms.get_forces().tolist(),
             }
         )
-    score(run, model, predictions)
+    score(run, model, predictions, request_hash=digest(req))
     save(
         dest / "software.json",
         {"device": device, "mace": version("mace-torch"), "torch": version("torch")},
@@ -64,4 +60,6 @@ def infer(out: Path, model: str) -> None:
 
 
 if __name__ == "__main__":
-    infer(Path(sys.argv[1]), sys.argv[2])
+    if len(sys.argv) != 4:
+        raise SystemExit("Missing request digest. Restage the benchmark")
+    infer(Path(sys.argv[1]), sys.argv[2], sys.argv[3])

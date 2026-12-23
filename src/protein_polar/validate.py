@@ -4,8 +4,8 @@ from collections import defaultdict
 
 import numpy as np
 
-from .benchmark import development
-from .storage import Row, Run, digest, read, rows, save, write
+from .benchmark import checked_benchmark, development
+from .storage import Row, Run, digest, read, save, write
 
 PRIMARY = ("gaps", "shift", "core")
 
@@ -178,20 +178,12 @@ def validate(run: Run) -> Row:
     residuals = {}
     stale = []
     for path in sorted((run.out / "runs").glob("*/metrics.json")):
-        record = read(path)
         name = path.parent.name
-        if record["data_hash"] != data_hash:
+        benchmark = checked_benchmark(run, name, data_hash)
+        if benchmark is None:
             stale.append(name)
             continue
-        errors = list(rows(path.parent / "errors.jsonl"))
-        if (
-            record["model"] != name
-            or record["errors_hash"] != digest(errors)
-            or record["prediction_hash"]
-            != digest(list(rows(path.parent / "predictions.jsonl")))
-        ):
-            raise ValueError(f"Benchmark artifacts changed for {name}")
-        models[name] = record
+        models[name], errors = benchmark
         residuals[name] = [r for r in errors if r["split"] == "validation"]
     if "F0" not in models:
         raise ValueError("Benchmark F0 on the current development data first")

@@ -11,7 +11,8 @@ from protein_polar.benchmark import EV_KCAL_MOL, benchmark, development, score
 from protein_polar.demo import demo, mock_predictions
 from protein_polar.fit import fit, replay_data
 from protein_polar.inference import infer
-from protein_polar.storage import Run, read, save_rows
+from protein_polar.storage import Run, digest, read, save, save_rows
+from protein_polar.validate import validate
 
 
 @pytest.fixture
@@ -58,8 +59,71 @@ def test_inference_and_import(pilot: Run) -> None:
         calc.get_forces.side_effect = lambda atoms: np.zeros_like(atoms.positions)
         infer(pilot.out, "F0-L")
         assert calc.get_forces.call_count == 16
+    metrics = read(dest / "metrics.json")
+    assert metrics["request_hash"] == digest(read(dest / "inference.json"))
     result = benchmark(pilot, "new", dest / "predictions.jsonl", None, False, None)
     assert result["validation"]["families"] == 1
+
+
+def test_checkpoint_and_worker_identity(pilot: Run) -> None:
+    dest = pilot.out / "runs/F1"
+    checkpoint = pilot.out / "candidate.model"
+    checkpoint.write_text("first")
+    launch = benchmark(pilot, "F1", None, checkpoint, False, "target")
+    request = read(dest / "inference.json")
+    key = digest(request)
+    assert read(dest / f"requests/{key}.json") == request
+    assert Path(launch["local"]).read_text().strip().endswith(key)
+    assert validate(pilot)["stale"] == ["F1"]
+    predictions = mock_predictions(pilot, 0.02)
+    score(pilot, "F1", predictions, request_hash=key)
+    assert validate(pilot)["stale"] == []
+
+    checkpoint.write_text("second")
+    with pytest.raises(ValueError, match="changed"):
+        validate(pilot)
+    benchmark(pilot, "F1", None, checkpoint, False, "target")
+    assert validate(pilot)["stale"] == ["F1"]
+    with patch("protein_polar.inference.import_module") as loader:
+        with pytest.raises(ValueError, match="changed"):
+            infer(pilot.out, "F1", key)
+        loader.assert_not_called()
+    with pytest.raises(ValueError, match="changed"):
+        score(pilot, "F1", predictions, request_hash=key)
+
+
+def test_baseline_gate_and_import(pilot: Run) -> None:
+    dest = pilot.out / "runs/F0"
+    benchmark(pilot, "F0", None, None, False, None)
+    key = digest(read(dest / "inference.json"))
+    score(pilot, "F0", mock_predictions(pilot, 0.02), request_hash=key)
+    assert fit(pilot, "target", None)["synthetic"]
+    benchmark(pilot, "F0", None, None, False, "other-head")
+    key = digest(read(dest / "inference.json"))
+    with pytest.raises(ValueError, match="Rebenchmark F0"):
+        fit(pilot, "target", None)
+    result = benchmark(pilot, "F0", dest / "predictions.jsonl", None, False, None)
+    assert "request_hash" not in result
+    assert fit(pilot, "target", None)["synthetic"]
+    with pytest.raises(ValueError, match="no longer active"):
+        infer(pilot.out, "F0", key)
+
+
+@pytest.mark.parametrize(
+    "filename", ["metrics.json", "predictions.jsonl", "errors.jsonl"]
+)
+def test_benchmark_integrity(pilot: Run, filename: str) -> None:
+    path = pilot.out / "runs/F0" / filename
+    if filename == "metrics.json":
+        metrics = read(path)
+        metrics["validation"]["core"]["mae"] = 100.0
+        save(path, metrics)
+    else:
+        path.write_text("")
+    with pytest.raises(ValueError, match="changed"):
+        validate(pilot)
+    with pytest.raises(ValueError, match="changed"):
+        fit(pilot, "target", None)
 
 
 def test_replay_and_training(pilot: Run) -> None:

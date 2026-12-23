@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .storage import Row, Run, checksum, digest, rows, save, save_rows
+from .storage import Row, Run, checksum, digest, exclusive, read, rows, save, save_rows
 from .workflow import batch
 
 EV_KCAL_MOL = 23.06054783
@@ -121,7 +121,84 @@ def summarize(records: list[Row]) -> Row:
     return result
 
 
-def score(run: Run, model: str, predictions: list[Row]) -> Row:
+def inference_request(dest: Path, data_hash: str, expected: str | None) -> Row:
+    """Check the selected request against its snapshot and current inputs."""
+    active = dest / "inference.json"
+    if not active.is_file():
+        raise ValueError("Inference request is no longer active")
+    request = read(active)
+    key = digest(request)
+    snapshot = dest / "requests" / f"{key}.json"
+    source = Path(request["checkpoint"])
+    if (
+        (expected is not None and key != expected)
+        or not snapshot.is_file()
+        or read(snapshot) != request
+        or request["data_hash"] != data_hash
+        or (
+            request["sha256"]
+            and (not source.is_file() or checksum(source) != request["sha256"])
+        )
+    ):
+        raise ValueError("Inference request or prediction inputs have changed")
+    return request
+
+
+def _metrics(
+    run: Run,
+    model: str,
+    data_hash: str,
+    request_hash: str | None,
+    predictions: list[Row],
+    residuals: list[Row],
+) -> Row:
+    """Derive all summaries and identities from the development artifacts."""
+    result: Row = {
+        "model": model,
+        "fixture": run.cfg.fixture,
+        "data_hash": data_hash,
+        "prediction_hash": digest(predictions),
+        "errors_hash": digest(residuals),
+    }
+    if request_hash is not None:
+        result["request_hash"] = request_hash
+    for split in ("train", "validation"):
+        data = [r for r in residuals if r["split"] == split]
+        by_class = {
+            c: summarize([r for r in data if r["fragment_class"] == c])
+            for c in sorted({r["fragment_class"] for r in data})
+        }
+        result[split] = {**summarize(data), "by_class": by_class}
+    return result
+
+
+def checked_benchmark(
+    run: Run, model: str, data_hash: str
+) -> tuple[Row, list[Row]] | None:
+    """Exclude superseded results and reject inconsistent benchmark artifacts."""
+    dest = run.out / "runs" / model
+    path = dest / "metrics.json"
+    if not path.is_file():
+        return None
+    record = read(path)
+    if record["data_hash"] != data_hash:
+        return None
+    active = dest / "inference.json"
+    request_hash = digest(read(active)) if active.is_file() else None
+    if record.get("request_hash") != request_hash:
+        return None
+    if request_hash:
+        inference_request(dest, data_hash, request_hash)
+    predictions = list(rows(dest / "predictions.jsonl"))
+    residuals = list(rows(dest / "errors.jsonl"))
+    if record != _metrics(run, model, data_hash, request_hash, predictions, residuals):
+        raise ValueError(f"Benchmark artifacts changed for {model}")
+    return record, residuals
+
+
+def score(
+    run: Run, model: str, predictions: list[Row], *, request_hash: str | None = None
+) -> Row:
     """Compute training and validation metrics and per-class diagnostics."""
     records = development(run)
     lookup = aligned(records, predictions)
@@ -130,23 +207,18 @@ def score(run: Run, model: str, predictions: list[Row]) -> Row:
         families[j["family_id"]].append(j)
     residuals = [errors(group, lookup) for group in families.values()]
     dest = run.out / "runs" / model
-    result: Row = {
-        "model": model,
-        "fixture": run.cfg.fixture,
-        "data_hash": digest(records),
-        "prediction_hash": digest(predictions),
-        "errors_hash": digest(residuals),
-    }
-    for split in ("train", "validation"):
-        data = [r for r in residuals if r["split"] == split]
-        by_class = {
-            c: summarize([r for r in data if r["fragment_class"] == c])
-            for c in sorted({r["fragment_class"] for r in data})
-        }
-        result[split] = {**summarize(data), "by_class": by_class}
-    save_rows(dest / "predictions.jsonl", predictions)
-    save_rows(dest / "errors.jsonl", residuals)
-    save(dest / "metrics.json", result)
+    data_hash = digest(records)
+    result = _metrics(run, model, data_hash, request_hash, predictions, residuals)
+    with exclusive(dest / "benchmark.lock"):
+        if request_hash is not None:
+            # A new request may have been staged while the worker was running.
+            inference_request(dest, data_hash, request_hash)
+        else:
+            # Imported and synthetic predictions supersede any queued inference.
+            (dest / "inference.json").unlink(missing_ok=True)
+        save_rows(dest / "predictions.jsonl", predictions)
+        save_rows(dest / "errors.jsonl", residuals)
+        save(dest / "metrics.json", result)
     return result
 
 
@@ -180,6 +252,13 @@ def benchmark(
         "head": head,
         "data_hash": digest(records),
     }
-    save(dest / "inference.json", request)
-    command = ["python", "-m", "protein_polar.inference", str(run.out), model]
-    return batch(run, f"predict_{model}_{digest(request)[:12]}", [command], submit)
+    key = digest(request)
+    with exclusive(dest / "benchmark.lock"):
+        snapshot = dest / "requests" / f"{key}.json"
+        if not snapshot.exists():
+            save(snapshot, request)
+        elif read(snapshot) != request:
+            raise ValueError("Saved inference request changed")
+        save(dest / "inference.json", request)
+    command = ["python", "-m", "protein_polar.inference", str(run.out), model, key]
+    return batch(run, f"predict_{model}_{key[:12]}", [command], submit)

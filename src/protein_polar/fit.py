@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from ase.io import iread
 
-from .benchmark import development
+from .benchmark import checked_benchmark, development
 from .collect import extxyz, fingerprint
 from .prepare import electrons
 from .storage import Row, Run, checksum, digest, read, save, write
@@ -131,10 +131,11 @@ def fit(
 ) -> Row:
     """Plan one seed or a family-bootstrap committee after the F0 baseline."""
     records = development(run)
-    baseline = read(run.out / "runs/F0/metrics.json")
     data_hash = digest(records)
-    if baseline["data_hash"] != data_hash:
+    baseline = checked_benchmark(run, "F0", data_hash)
+    if baseline is None:
         raise ValueError("Rebenchmark F0 on the current labels")
+    baseline_hash = digest(baseline[0])
     if not confirmed and not run.cfg.fixture:
         raise ValueError("Confirm checkpoint energy compatibility with --confirm-e0s")
     if (policy == "target") != (replay_path is None):
@@ -158,7 +159,10 @@ def fit(
             target.extend(
                 replay[i] for i in rng.choice(len(replay), count, replace=False)
             )
-        name = f"{variant}_{seed}_" + digest([target, replay, smoke, committee])[:10]
+        name = (
+            f"{variant}_{seed}_"
+            + digest([baseline_hash, target, replay, smoke, committee])[:10]
+        )
         folder = run.out / "runs" / name
         (folder / "models").mkdir(parents=True, exist_ok=True)
         for filename, data in (("train", target), ("valid", valid), ("replay", replay)):
@@ -172,6 +176,7 @@ def fit(
                 "seed": seed,
                 "policy": policy,
                 "data_hash": data_hash,
+                "baseline_hash": baseline_hash,
                 "fixture": run.cfg.fixture,
                 "files": {f.name: checksum(f) for f in folder.glob("*.xyz")},
                 "sample_ids": [j["sample_id"] for j in target],
