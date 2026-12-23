@@ -145,10 +145,16 @@ or insufficient shells. Cross-split duplicates stop selection.
 an analytical harmonic gradient. These labels, predictions and timings are
 artificial. The demo never launches ORCA, MACE training, GPU jobs or Slurm.
 
-After selection, `protein-polar label` stages ORCA 6 inputs for three training
-families. It also writes local and Slurm launchers under `workflow/`. Choose one
-executor for automatic execution, retries and collection. For example, in the
-default pilot directory with the Conda environment active, use
+After selection, `protein-polar label` stages inputs for up to three training
+families and writes local and Slurm launchers under `workflow/`. The default
+reference uses ORCA 6. For ORCA 7, set `orca_major: 7` under `reference` in
+your YAML before starting a new run. This changes the protocol and job IDs.
+Collection rejects logs from a different major version. See the
+[Baskerville smoke test](build_tools/README.md#baskerville-with-orca-7) for
+a small Slurm example.
+
+Choose one executor for automatic execution, retries and collection. For
+example, in the default pilot directory with the Conda environment active, use
 
 ```bash
 export ORCA_EXE=/absolute/path/to/orca
@@ -163,8 +169,10 @@ scratch in `SLURM_TMPDIR` or the system temporary directory. Increase the
 minimum free scratch per job for your system. Size local concurrency for
 available RAM and CPU. On Slurm, replace `--execute-local` with `--submit`,
 use a shared filesystem and set your site's `SBATCH_*` variables. The worker
-uses `ORCA_NPROCS` or, when unset, `SLURM_CPUS_PER_TASK`. Allocate extra memory
-for process overhead. Keep the controller running where `sbatch`, `squeue`,
+uses `ORCA_NPROCS` or, when unset, `SLURM_CPUS_PER_TASK`. Setting `ORCA_NPROCS`
+when staging or submitting an ORCA array requests that many MPI tasks on one
+node with one CPU per task. Set `SBATCH_MEM_PER_NODE` to cover all processes
+plus overhead. Keep the controller running where `sbatch`, `squeue`,
 `sacct` and ORCA are available. Use `--poll-seconds` for the polling interval.
 
 Repeat the same command after interruption. The controller checks submission

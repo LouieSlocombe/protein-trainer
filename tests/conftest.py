@@ -51,6 +51,8 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("ORCA_EXE", str(path))
     for name in (
         "SLURM_TMPDIR",
+        "SLURM_JOB_NUM_NODES",
+        "SLURM_NTASKS",
         "SLURM_CPUS_PER_TASK",
         "SLURM_MEM_PER_CPU",
         "SLURM_MEM_PER_NODE",

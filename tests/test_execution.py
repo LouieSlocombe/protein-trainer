@@ -73,6 +73,40 @@ def test_resource_guards(monkeypatch: pytest.MonkeyPatch, stub: Path) -> None:
         resources()
 
 
+def test_orca_array_requests_mpi_tasks(
+    monkeypatch: pytest.MonkeyPatch, active: Run
+) -> None:
+    monkeypatch.setenv("ORCA_NPROCS", "4")
+    launch = label(active)["batches"]["size_0"]
+    assert Path(launch["slurm"]).read_text().splitlines()[1] == (
+        "#SBATCH --nodes=1 --ntasks=4 --cpus-per-task=1"
+    )
+    assert "#SBATCH" not in Path(launch["local"]).read_text()
+
+
+def test_single_node_mpi_resources(monkeypatch: pytest.MonkeyPatch, stub: Path) -> None:
+    monkeypatch.setenv("SLURM_JOB_NUM_NODES", "1")
+    monkeypatch.setenv("SLURM_NTASKS", "4")
+    monkeypatch.setenv("SLURM_CPUS_PER_TASK", "1")
+    monkeypatch.setenv("SLURM_MEM_PER_NODE", "20000")
+    assert resources()[:2] == (stub, 1)
+    monkeypatch.setenv("ORCA_NPROCS", "4")
+    assert resources()[:2] == (stub, 4)
+    with pytest.raises(ValueError, match="allocation"):
+        resources(2)
+    monkeypatch.setenv("ORCA_NPROCS", "5")
+    with pytest.raises(ValueError, match="allocation"):
+        resources()
+    monkeypatch.setenv("ORCA_NPROCS", "4")
+    monkeypatch.setenv("SLURM_MEM_PER_NODE", "6000")
+    with pytest.raises(ValueError, match="allocation"):
+        resources()
+    monkeypatch.setenv("SLURM_MEM_PER_NODE", "10000")
+    monkeypatch.setenv("SLURM_JOB_NUM_NODES", "2")
+    with pytest.raises(ValueError, match="allocation"):
+        resources()
+
+
 def test_restart_after_submission(active: Run) -> None:
     with patch(
         "protein_polar.workflow.subprocess.run",

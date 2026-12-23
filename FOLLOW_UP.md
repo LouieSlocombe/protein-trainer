@@ -14,7 +14,7 @@ for the following steps.
    Inspect discovered sites, class shortfalls and cap placement. Assess whether
    any cuts require constrained cap optimization or independent embedded checks.
 2. **Check the reference engine.** Review cuts, collisions, stereochemistry,
-   charges and perturbations. Run the 12-job ORCA 6 preflight with site-specific
+   charges and perturbations. Run the 12-job ORCA preflight with site-specific
    CPU and memory allocations. Confirm basis, functional, nonlocal correlation,
    SCF output format and final gradients on that build. Independently check
    analytical forces with finite differences on multiple atoms. Inspect the

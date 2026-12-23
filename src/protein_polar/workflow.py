@@ -16,7 +16,14 @@ def batch_path(run: Run, name: str, commands: list[list[str]]) -> Path:
     return run.out / "workflow" / (name + "-" + digest(commands)[:12])
 
 
-def batch(run: Run, name: str, commands: list[list[str]], submit: bool) -> Row:
+def batch(
+    run: Run,
+    name: str,
+    commands: list[list[str]],
+    submit: bool,
+    *,
+    mpi_ranks: int | None = None,
+) -> Row:
     """Generate immutable command lists with one local or Slurm array worker."""
     if not commands:
         return {"tasks": 0}
@@ -25,12 +32,25 @@ def batch(run: Run, name: str, commands: list[list[str]], submit: bool) -> Row:
     local = folder / "local.sh"
     slurm = folder / "array.sh"
     lines = [shlex.join(cmd) + "\n" for cmd in commands]
-    header = "#!/usr/bin/env bash\nset -euo pipefail\n"
-    write(local, [header, *lines])
+    header = "#!/usr/bin/env bash\n"
+    options = "set -euo pipefail\n"
+    allocation = ""
+    if mpi_ranks is not None:
+        if mpi_ranks < 1:
+            raise ValueError("Expected a positive number of MPI ranks")
+        allocation = f"#SBATCH --nodes=1 --ntasks={mpi_ranks} --cpus-per-task=1\n"
+    write(local, [header, options, *lines])
     cases = [f"  {i}) {line.rstrip()} ;;\n" for i, line in enumerate(lines)]
     write(
         slurm,
-        [header, 'case "$SLURM_ARRAY_TASK_ID" in\n', *cases, "  *) exit 2 ;;\nesac\n"],
+        [
+            header,
+            allocation,
+            options,
+            'case "$SLURM_ARRAY_TASK_ID" in\n',
+            *cases,
+            "  *) exit 2 ;;\nesac\n",
+        ],
     )
     result: Row = {"tasks": len(lines), "local": str(local), "slurm": str(slurm)}
     if submit:
@@ -116,7 +136,13 @@ def resources(workers: int = 1) -> tuple[Path, int, int, Path]:
         raise ValueError("Set ORCA_EXE to an absolute executable path")
     cores = int(os.getenv("ORCA_NPROCS", os.getenv("SLURM_CPUS_PER_TASK", "1")))
     memory = int(os.getenv("ORCA_MAXCORE_MB", "2000"))
-    available = int(os.getenv("SLURM_CPUS_PER_TASK", str(os.cpu_count() or 1)))
+    # ORCA can launch MPI ranks across the tasks of one Slurm allocation.
+    # Never count ranks on other nodes towards this node's CPU or RAM budget.
+    nodes = os.getenv("SLURM_JOB_NUM_NODES")
+    default_cpus = 1 if nodes else os.cpu_count() or 1
+    available = int(os.getenv("SLURM_CPUS_PER_TASK", str(default_cpus)))
+    if nodes == "1":
+        available *= int(os.getenv("SLURM_NTASKS", "1"))
     memory_limit = int(os.getenv("SLURM_MEM_PER_CPU", str(memory)))
     node_limit = int(os.getenv("SLURM_MEM_PER_NODE", str(memory * cores * workers)))
     if (

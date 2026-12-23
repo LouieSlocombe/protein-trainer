@@ -37,7 +37,7 @@ def fixture_output(run: Run, job: Row, attempt: int = 0) -> None:
     energy, gradient = harmonic(pos)
     count = electrons(job["species"], job["charge"], job["spin"])
     log = f"""SYNTHETIC SOFTWARE FIXTURE
-Program Version 6.0.0
+Program Version {job.get("orca_major", 6)}.0.0
 {PROTOCOL}
 Total Charge Charge .... {job["charge"]}
 Multiplicity Mult .... {job["spin"]}

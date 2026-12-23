@@ -25,3 +25,66 @@ Slurm accounting, and uses a temporary stand-in executable for ORCA. The
 stand-in emits zero gradients solely to test process handling and collection.
 No downloads, Slurm allocations, GPU kernels or electronic calculations are
 needed during the tests.
+
+## Baskerville with ORCA 7
+
+The following check uses the local ORCA 7.0.0 AVX2 build and the Fortran-enabled
+Open MPI build required by the parallel nonlocal correlation step. It assumes
+the `protein-polar` environment above and the account's existing activation
+script. Run from the repository root. Keep the controller connected while
+Slurm runs the workers.
+
+Start with one training replica and one replica for each held-out split.
+This reduces the preflight to four real gradients on the bundled peptide.
+The short trajectories only exercise the software. They cannot establish
+equilibrium or agreement with the ORCA 6 reference in the original plan.
+
+```bash
+source "$HOME/miniforge3/etc/profile.d/conda.sh"
+conda activate protein-polar
+export OPENMM_DEFAULT_PLATFORM=CPU OPENMM_CPU_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+mkdir -p work
+python - <<'PY'
+from pathlib import Path
+import yaml
+
+cfg = yaml.safe_load(Path("config/smoke.yaml").read_text())
+cfg["reference"]["orca_major"] = 7
+cfg["sampling"]["seeds"] = [202, 404, 505]
+cfg["sampling"]["split_by_replica"]["train"] = [202]
+path = Path("work/baskerville-smoke.yaml")
+if not path.exists():
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+elif yaml.safe_load(path.read_text()) != cfg:
+    raise SystemExit(f"Existing profile differs: {path}")
+PY
+opts=(--config work/baskerville-smoke.yaml --run-dir "$PWD/work/baskerville")
+export SBATCH_PARTITION=compute SBATCH_TIMELIMIT=00:05:00
+export SBATCH_MEM_PER_NODE=5G SBATCH_OUTPUT="$PWD/work/replicas-%A_%a.log"
+sbatch --wait -N 1 -n 1 -c 1 -o work/prepare-%j.log <<'JOB'
+#!/bin/bash
+set -e
+protein-polar prepare --config work/baskerville-smoke.yaml \
+    --run-dir "$PWD/work/baskerville" --pdb "$PWD/tests/fixtures/peptide.pdb"
+JOB
+protein-polar sample "${opts[@]}" --submit --poll-seconds 10
+```
+
+Once sampling succeeds, activate ORCA and run selection, the four-job
+preflight and collection. Each array element requests 16 ranks and 48 GB.
+The activation script sets `ORCA_DIR` and the matching MPI library paths.
+
+```bash
+source "$HOME/opt/env/orca-cpu-fortran.sh"
+export ORCA_EXE="$ORCA_DIR/orca" ORCA_NPROCS=16 ORCA_MAXCORE_MB=2000
+export SBATCH_MEM_PER_NODE=48G SBATCH_TIMELIMIT=00:30:00
+export SBATCH_OUTPUT="$PWD/work/labels-%A_%a.log"
+protein-polar run "${opts[@]}" --submit --poll-seconds 10
+```
+
+Expect four accepted labels, one complete family and
+`preflight_complete: true`. Repeating the command verifies existing results.
+Use `protein-polar collect "${opts[@]}"` to inspect the archive without
+submitting work. A production run needs a separate profile, run directory,
+time and memory estimates, and a review of the reference protocol.

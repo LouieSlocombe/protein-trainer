@@ -129,6 +129,7 @@ class Reference(Schema):
     """One fixed reference convention per experiment."""
 
     engine: Literal["ORCA"]
+    orca_major: Literal[6, 7] = 6
     method: Literal["wB97M-V"]
     basis: Literal["def2-TZVPD"]
     task: Literal["EnGrad"]

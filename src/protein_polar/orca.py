@@ -1,4 +1,4 @@
-"""Render and verify an isolated ORCA 6 single-point gradient calculation."""
+"""Render and verify an isolated ORCA single-point gradient calculation."""
 
 import re
 from pathlib import Path
@@ -72,14 +72,16 @@ def verify_log(text: str, job: Row, energy: float) -> str:
     """Require one matched calculation with explicit convergence and state."""
     if "NOT CONVERGED" in text or "SCF NOT FULLY CONVERGED" in text:
         raise ValueError("SCF failed to converge")
-    version = re.search(r"Program Version\s+(6\.[\d.]+)", text)
+    major = job.get("orca_major", 6)
+    versions: list[str] = re.findall(r"Program Version\s+(\d+(?:\.\d+)+)\b", text)
+    if len(versions) != 1 or versions[0].split(".")[0] != str(major):
+        raise ValueError(f"Expected a single ORCA {major} version in the output")
     if (
-        not version
-        or text.count("ORCA TERMINATED NORMALLY") != 1
+        text.count("ORCA TERMINATED NORMALLY") != 1
         or "SCF CONVERGED" not in text
         or PROTOCOL.splitlines()[0] not in text
     ):
-        raise ValueError("Unverified ORCA 6 protocol, termination or SCF convergence")
+        raise ValueError("Unverified ORCA protocol, termination or SCF convergence")
     for key, expected in (
         ("Total Charge", job["charge"]),
         ("Multiplicity", job["spin"]),
@@ -95,7 +97,7 @@ def verify_log(text: str, job: Row, energy: float) -> str:
         or not np.isfinite(float(totals[0]))
     ):
         raise ValueError("Output and engrad energies disagree")
-    return version[1]
+    return versions[0]
 
 
 def parse(job: Row, directory: Path) -> Row:

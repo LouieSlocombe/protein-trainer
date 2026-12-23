@@ -9,7 +9,13 @@ from ase.io import iread
 from protein_polar.collect import collect
 from protein_polar.demo import demo, fixture_batch, fixture_output, harmonic
 from protein_polar.label import attempt_number, jobs, label
-from protein_polar.orca import BOHR_A, HARTREE_EV, convert_orca, parse_engrad
+from protein_polar.orca import (
+    BOHR_A,
+    HARTREE_EV,
+    convert_orca,
+    parse_engrad,
+    verify_log,
+)
 from protein_polar.storage import Run, rows
 from protein_polar.workflow import batch, run_orca
 
@@ -46,6 +52,47 @@ def test_known_engrad() -> None:
         parse_engrad(data.replace("11 ", "10 "), job)
     with pytest.raises(ValueError, match="Coordinate"):
         parse_engrad(data.replace("11 ", "11 1 ").rstrip()[:-2], job)
+
+
+def test_orca_major_is_part_of_protocol(pool: Run) -> None:
+    legacy = jobs(pool)[0]
+    assert "orca_major" not in legacy
+    assert legacy["protocol_id"] == (
+        "4cfa232b159849a44e1fb2e146a2b36481427e264a0a182a94dd90128be91084"
+    )
+    pool.cfg.reference.orca_major = 7
+    current = jobs(pool)[0]
+    assert current["orca_major"] == 7
+    assert current["protocol_id"] != legacy["protocol_id"]
+    assert current["job_id"] != legacy["job_id"]
+    label(pool)
+    assert fixture_batch(pool)["accepted"] == 12
+    log = pool.out / "qm" / current["job_id"] / "attempt_00/orca.out"
+    log.write_text(log.read_text().replace("Version 7.", "Version 6."))
+    assert collect(pool)["accepted"] == 11
+    assert "ORCA 7" in next(rows(pool.out / "qm/quarantine.jsonl"))["reason"]
+
+
+def test_orca_7_water_log() -> None:
+    job = {"species": ["O", "H", "H"], "charge": 0, "spin": 1}
+    log = """Program Version 7.0.0  -  RELEASE   -
+|  3> ! wB97M-V def2-TZVPD def2/J RIJCOSX DEFGRID3 NoUseSym EnGrad
+ Total Charge           Charge          ....    0
+ Multiplicity           Mult            ....    1
+ Number of Electrons    NEL             ....   10
+               *           SCF CONVERGED AFTER  10 CYCLES          *
+FINAL SINGLE POINT ENERGY       -76.433573500457
+                             ****ORCA TERMINATED NORMALLY****
+"""
+    energy = -76.433573500457 * HARTREE_EV
+    with pytest.raises(ValueError, match="ORCA 6"):
+        verify_log(log, job, energy)
+    job["orca_major"] = 7
+    assert verify_log(log, job, energy) == "7.0.0"
+    with pytest.raises(ValueError, match="ORCA 7"):
+        verify_log(log.replace("7.0.0", "8.0.0"), job, energy)
+    with pytest.raises(ValueError, match="protocol"):
+        verify_log(log.replace("DEFGRID3", "DEFGRID2"), job, energy)
 
 
 def test_datasets(run: Run) -> None:
@@ -102,6 +149,7 @@ def test_failed_recovery_and_budget(pool: Run) -> None:
         label(pool, expand=True, budget=1)
 
 
+@pytest.mark.usefixtures("stub")
 def test_local_and_slurm(pool: Run, monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="cannot be submitted"):
         label(pool, submit=True)

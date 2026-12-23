@@ -1,6 +1,7 @@
 """Prepare the ORCA preflight, cost-gated expansion and bounded retries."""
 
 import math
+import os
 from collections import defaultdict
 from pathlib import Path
 
@@ -12,12 +13,13 @@ from .workflow import batch
 
 def jobs(run: Run, round_id: int = 0) -> list[Row]:
     """Bind selection, geometry and protocol to immutable calculation IDs."""
+    major = run.cfg.reference.orca_major
     protocol = digest(
         [
-            6,
+            major,
             PROTOCOL,
             run.cfg.reference.model_dump(
-                exclude={"max_retries", "max_accepted_pilot_labels"}
+                exclude={"orca_major", "max_retries", "max_accepted_pilot_labels"}
             ),
         ]
     )
@@ -42,6 +44,8 @@ def jobs(run: Run, round_id: int = 0) -> list[Row]:
                     **sample,
                     "round": round_id,
                     "protocol_id": protocol,
+                    # Existing ORCA 6 manifests must still match on resume.
+                    **({"orca_major": major} if major != 6 else {}),
                     "job_id": job_id,
                     "sample_id": sample_id,
                     "fixture": run.cfg.fixture,
@@ -163,7 +167,11 @@ def label(
             "pending": sum(map(len, queues.values())),
             "synthetic": True,
         }
-    launches = {k: batch(run, f"orca_{k}", v, submit) for k, v in queues.items()}
+    ranks = int(os.environ["ORCA_NPROCS"]) if "ORCA_NPROCS" in os.environ else None
+    launches = {
+        k: batch(run, f"orca_{k}", v, submit, mpi_ranks=ranks)
+        for k, v in queues.items()
+    }
     return {
         "planned": len(work),
         "pending": sum(map(len, queues.values())),
