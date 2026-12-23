@@ -28,6 +28,8 @@ def obtain(root: Path, source: Source) -> bytes:
         with urlopen(uri, timeout=30) as response:  # noqa: S310
             return bytes(response.read())
     except HTTPError as error:
+        # HTTPError owns the response stream even when urlopen never returned.
+        error.close()
         raise ValueError(
             f"RCSB {source.pdb_id} returned HTTP {error.code}. "
             "Check for a missing or obsolete entry"

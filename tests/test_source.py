@@ -68,6 +68,8 @@ def test_bad_sources(tmp_path: Path) -> None:
             pytest.raises(ValueError, match="RCSB"),
         ):
             obtain(tmp_path, Source(pdb_id="1ABC"))
+        if isinstance(error, HTTPError):
+            assert error.closed
 
 
 def test_assembly_and_model() -> None:
