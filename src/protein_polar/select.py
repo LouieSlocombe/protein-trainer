@@ -52,6 +52,13 @@ def standardize(pool: list[Row]) -> Row:
     return {"mean": mean.tolist(), "scale": scale.tolist()}
 
 
+def _controls(pool: list[Row], count: int, rng: np.random.Generator) -> None:
+    """Mark a uniformly sampled comparator of the requested size."""
+    indices = set(rng.choice(len(pool), count, replace=False))
+    for i, item in enumerate(pool):
+        item["random_comparator"] = i in indices
+
+
 def farthest(pool: list[Row], count: int, rng: np.random.Generator) -> list[Row]:
     """Seed a representative, then maximize minimum standardized distance."""
     if len(pool) < count:
@@ -61,9 +68,7 @@ def farthest(pool: list[Row], count: int, rng: np.random.Generator) -> list[Row]
     vectors = np.array([r["features"] for r in pool])
     distances = np.full(len(pool), np.inf)
     chosen = []
-    random_set = set(rng.choice(len(pool), count, replace=False))
-    for i, item in enumerate(pool):
-        item["random_comparator"] = i in random_set
+    _controls(pool, count, rng)
     idx = int(rng.integers(len(pool)))
     for _ in range(count):
         chosen.append(pool[idx])
@@ -79,15 +84,58 @@ def farthest(pool: list[Row], count: int, rng: np.random.Generator) -> list[Row]
     return chosen
 
 
+def _select_replica(run: Run, replica: int, pool: list[Row]) -> list[Row]:
+    """Draw each class independently, then match controls to the final counts."""
+    cfg = run.cfg.fragments
+    groups: dict[str, list[Row]] = defaultdict(list)
+    for item in pool:
+        groups[item["fragment_class"]].append(item)
+
+    # Key streams by class name so YAML ordering and other classes' shortfalls
+    # cannot change the random start or comparator for this class.
+    streams = {
+        key: np.random.default_rng([run.seed, replica, *key.encode()])
+        for key in groups.keys() | cfg.quotas.keys()
+    }
+    selected = []
+    for category, quota in sorted(cfg.quotas.items()):
+        local = groups.get(category, [])
+        count = min(quota, len(local)) if cfg.shortfall == "redistribute" else quota
+        if not count:
+            continue
+        try:
+            selected.extend(farthest(local, count, streams[category]))
+        except ValueError as error:
+            raise ValueError(f"{replica}/{category}: {error}") from error
+
+    extra = cfg.pilot_families_per_replica - len(selected)
+    if extra:
+        used = {r["family_id"] for r in selected}
+        options = [r for r in pool if r["family_id"] not in used]
+        selected.extend(
+            farthest(options, extra, np.random.default_rng([run.seed, replica]))
+        )
+
+        # Drawing from the remaining pool invalidates the original class controls.
+        # Resample from the full groups using the realized counts.
+        counts = Counter(item["fragment_class"] for item in selected)
+        for key, items in groups.items():
+            _controls(items, counts[key], streams[key])
+    return selected
+
+
 def select(run: Run) -> Row:
     """Apply per-class quotas independently and record every decision."""
     candidates = list(rows(run.out / "fragments/index.jsonl"))
     pool = deduplicate(run, candidates)
     output = run.out / "selection"
     cfg = run.cfg.fragments
+    by_replica: dict[int, list[Row]] = defaultdict(list)
+    for item in pool:
+        by_replica[item["replica"]].append(item)
     availability = {}
     for replica in run.cfg.sampling.seeds:
-        counts = Counter(r["fragment_class"] for r in pool if r["replica"] == replica)
+        counts = Counter(r["fragment_class"] for r in by_replica[replica])
         availability[str(replica)] = {
             "available": dict(counts),
             "shortfall": {
@@ -97,38 +145,11 @@ def select(run: Run) -> Row:
         }
     save(output / "availability.json", availability)
     save(output / "scaling.json", standardize(pool))
-    selected: list[Row] = []
-    for replica in run.cfg.sampling.seeds:
-        start = len(selected)
-        for category, quota in cfg.quotas.items():
-            count = quota
-            local = [
-                r
-                for r in pool
-                if r["replica"] == replica and r["fragment_class"] == category
-            ]
-            rng = np.random.default_rng([run.seed, replica, len(selected)])
-            if cfg.shortfall == "redistribute":
-                count = min(count, len(local))
-                if not count:
-                    continue
-            try:
-                selected.extend(farthest(local, count, rng))
-            except ValueError as error:
-                raise ValueError(f"{replica}/{category}: {error}") from error
-        extra = cfg.pilot_families_per_replica - (len(selected) - start)
-        if extra:
-            used = {r["family_id"] for r in selected[start:]}
-            options = [
-                r
-                for r in pool
-                if r["replica"] == replica and r["family_id"] not in used
-            ]
-            selected.extend(
-                farthest(
-                    options, extra, np.random.default_rng([run.seed, replica, start])
-                )
-            )
+    selected = [
+        item
+        for replica in run.cfg.sampling.seeds
+        for item in _select_replica(run, replica, by_replica[replica])
+    ]
     save_rows(output / "round_00.jsonl", selected)
     save_rows(
         output / "train_pool.jsonl",

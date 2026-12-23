@@ -1,14 +1,15 @@
+from collections import Counter
 from copy import deepcopy
 
 import numpy as np
 import pytest
 
-from protein_polar.fragment import fragment, samples
+from protein_polar.fragment import descriptor, fragment, samples
 from protein_polar.geometry import image, links, rmsd, shell
 from protein_polar.prepare import prepare, prepared
 from protein_polar.sample import sample
 from protein_polar.select import deduplicate, farthest, select, standardize
-from protein_polar.storage import Row, Run, rows
+from protein_polar.storage import Row, Run, rows, save_rows
 
 
 def test_periodic_import_resume(run: Run) -> None:
@@ -100,3 +101,53 @@ def test_farthest_uses_training_scale() -> None:
     assert {0, 4} <= {r["descriptor"][0] for r in choices}
     with pytest.raises(ValueError, match="Insufficient"):
         farthest(pool, 7, rng)
+
+
+@pytest.mark.parametrize("kind", ["ion", "water"])
+def test_solvent_in_core_measures_partner_distance(kind: str) -> None:
+    site = {"name": f"{kind}-0-1", "core": [0, 1]}
+    for distance in (2.6, 3.6):
+        xyz = np.array([[0, 0, 0], [distance, 0, 0]])
+        large = {
+            "species": ["O", "Na" if kind == "ion" else "O"],
+            "pos": xyz.tolist(),
+            "solvent_indices": [1],
+            "source_atom_indices": [0, 1],
+            "charge": int(kind == "ion"),
+        }
+        assert descriptor(xyz, site, large)[2] == pytest.approx(distance)
+
+
+def test_quota_order_and_redistributed_controls(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("protein_polar.select.deduplicate", lambda _run, pool: pool)
+    cfg = run.cfg.fragments
+    cfg.quotas = {"hydration": 1, "backbone": 1, "target": 1}
+    cfg.pilot_families_per_replica = 3
+    cfg.shortfall = "redistribute"
+    candidates = [
+        {
+            "family_id": f"{replica}_{i}",
+            "replica": replica,
+            "split": run.cfg.sampling.split(replica),
+            "descriptor": [i],
+            "fragment_class": "backbone" if i < 4 else "hydration",
+        }
+        for replica in run.cfg.sampling.seeds
+        for i in range(8)
+    ]
+    save_rows(run.out / "fragments/index.jsonl", candidates)
+    select(run)
+    path = run.out / "selection/round_00.jsonl"
+    initial = path.read_bytes()
+    cfg.quotas = dict(reversed(cfg.quotas.items()))
+    select(run)
+    assert path.read_bytes() == initial
+    audit = list(rows(run.out / "selection/audit.jsonl"))
+    groups = [
+        Counter((r["replica"], r["fragment_class"]) for r in audit if r[flag])
+        for flag in ("selected", "random_comparator")
+    ]
+    assert groups[0] == groups[1]
+    assert groups[0].total() == 3 * len(run.cfg.sampling.seeds)

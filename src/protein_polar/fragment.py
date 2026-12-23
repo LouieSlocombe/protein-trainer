@@ -107,18 +107,24 @@ def descriptor(xyz: Array, site: Row, large: Row) -> list[float]:
         v = np.diff(xyz[core[:4]], axis=0)
         angle = float(np.radians(get_dihedrals(v[0:1], v[1:2], v[2:3])[0]))
     solvent = large["solvent_indices"]
-    nearest = min(
-        (
-            float(np.linalg.norm(np.array(large["pos"][i]) - xyz[j]))
-            for i in solvent
-            for j in core
-        ),
-        default=0.0,
-    )
+    if site["name"].startswith(("ion-", "water-")) and len(core) >= 2:
+        # The solvent partner is itself in the core. Measure the named pair
+        # instead of matching a solvent atom to itself or its bonded neighbour.
+        distance = float(np.linalg.norm(xyz[core[0]] - xyz[core[1]]))
+    else:
+        distance = min(
+            (
+                float(np.linalg.norm(np.array(large["pos"][i]) - xyz[j]))
+                for i in solvent
+                for j in core
+                if large["source_atom_indices"][i] != j
+            ),
+            default=0.0,
+        )
     return [
         float(np.cos(angle)),
         float(np.sin(angle)),
-        nearest,
+        distance,
         len(solvent),
         large["charge"],
         len(large["species"]),
