@@ -135,10 +135,18 @@ def orca_ranks() -> int | None:
     return int(ranks) if ranks is not None else None
 
 
+def orca_executable() -> Path | None:
+    """Resolve the configured executable without launching it or touching scratch."""
+    exe = Path(os.getenv("ORCA_EXE", ""))
+    if exe.is_absolute() and exe.is_file() and os.access(exe, os.X_OK):
+        return exe
+    return None
+
+
 def resources(workers: int = 1) -> tuple[Path, int, int, Path]:
     """Check the local allocation and writable scratch before starting any jobs."""
-    exe = Path(os.getenv("ORCA_EXE", ""))
-    if not exe.is_absolute() or not exe.is_file() or not os.access(exe, os.X_OK):
+    exe = orca_executable()
+    if exe is None:
         raise ValueError("Set ORCA_EXE to an absolute executable path")
     cores = orca_ranks()
     if cores is None:

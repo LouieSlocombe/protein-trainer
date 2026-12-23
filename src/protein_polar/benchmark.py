@@ -24,9 +24,8 @@ def development(run: Run) -> list[Row]:
             raise ValueError("Development partition mismatch")
         if not job["complete_family"] or job["status"] != "accepted":
             raise ValueError("Incomplete development labels")
-    expected = run.cfg.labels - 4 * run.cfg.fragments.pilot_families_per_replica * len(
-        run.cfg.sampling.split_by_replica["blind_test"]
-    )
+    counts = run.cfg.labels_by_split
+    expected = counts["train"] + counts["validation"]
     if sum(j["round"] == 0 for j in records) != expected:
         raise ValueError("Complete the expanded development pilot first")
     return records

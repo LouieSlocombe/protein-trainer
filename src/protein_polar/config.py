@@ -18,7 +18,8 @@ from pydantic import (
 
 type Split = Literal["train", "validation", "blind_test"]
 type Category = Literal["backbone", "packing", "contact", "hydration", "target"]
-type Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+type Name = Annotated[str, Field(pattern=NAME_PATTERN)]
 
 
 class Schema(BaseModel):
@@ -245,9 +246,21 @@ class Experiment(Schema):
     fixture: bool = False
 
     @property
+    def labels_by_split(self) -> dict[Split, int]:
+        """Count pilot jobs from the configured replica partition."""
+        per_replica = (
+            self.fragments.pilot_families_per_replica
+            * self.fragments.structures_per_family
+        )
+        return {
+            split: len(seeds) * per_replica
+            for split, seeds in self.sampling.split_by_replica.items()
+        }
+
+    @property
     def labels(self) -> int:
         """Return the full pilot size, including reserved blind jobs."""
-        return len(self.sampling.seeds) * self.fragments.pilot_families_per_replica * 4
+        return sum(self.labels_by_split.values())
 
     @model_validator(mode="after")
     def budgets(self) -> Self:

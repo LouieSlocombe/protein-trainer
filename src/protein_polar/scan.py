@@ -17,6 +17,7 @@ from .orca import xyz
 from .prepare import prepared
 from .scan_geometry import fragment_bonds, validate_path
 from .scan_qm import stage
+from .stages import SCAN_KINDS as KINDS
 from .storage import (
     Row,
     Run,
@@ -29,17 +30,6 @@ from .storage import (
     save_rows,
     write,
 )
-
-# Discovery's site names distinguish interactions that share a pilot quota.
-KINDS = {
-    "backbone": "backbone",
-    "chi1": "sidechain",
-    "hbond": "hbond",
-    "salt": "salt",
-    "water": "water",
-    "ion": "ion",
-    "close": "close",
-}
 
 
 class ScanOptions(Schema):

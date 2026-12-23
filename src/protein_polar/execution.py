@@ -12,6 +12,8 @@ from .label import attempt_number, jobs, label, preflight
 from .storage import Row, Run, encode, exclusive, read, rows, save
 from .workflow import resources, run_orca, wait_for_array
 
+SLURM_COMMANDS = ("sbatch", "squeue", "sacct")
+
 
 @dataclass(frozen=True)
 class Executor:
@@ -30,7 +32,7 @@ class Executor:
         if self.submit:
             if self.workers != 1:
                 raise ValueError("--workers applies only to local execution")
-            for tool in ("sbatch", "squeue", "sacct"):
+            for tool in SLURM_COMMANDS:
                 if not shutil.which(tool):
                     raise ValueError(f"Slurm command unavailable: {tool}")
         # Each array task repeats allocation and scratch checks on its own node.

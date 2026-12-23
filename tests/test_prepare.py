@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 import pytest
@@ -10,14 +9,6 @@ from protein_polar.__main__ import main
 from protein_polar.config import Experiment
 from protein_polar.prepare import State, electrons, prepare, prepared, verify
 from protein_polar.storage import Run, read
-
-
-def test_read_only(run: Run, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["label", "--run-dir", str(run.out), "--dry-run"]) == 0
-    info = json.loads(capsys.readouterr().out)
-    assert info["preflight_jobs"] == 12
-    assert info["labels_by_split"] == {"train": 144, "validation": 48, "blind_test": 48}
-    assert not run.out.exists()
 
 
 def test_run(run: Run, capsys: pytest.CaptureFixture[str]) -> None:

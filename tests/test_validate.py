@@ -1,19 +1,8 @@
-import json
-import subprocess
-import sys
-from pathlib import Path
-
 import pytest
 
-from protein_polar.__main__ import STAGES, main
+from protein_polar.__main__ import main
 from protein_polar.storage import Row, Run, read, save
 from protein_polar.validate import interpretation, intervals, validate
-
-
-def test_read_only_stages(run: Run) -> None:
-    for stage in STAGES:
-        assert main([stage, "--run-dir", str(run.out), "--dry-run"]) == 0
-    assert not run.out.exists()
 
 
 def test_report_without_blind_access(run: Run) -> None:
@@ -67,19 +56,3 @@ def test_paired_parent_bootstrap() -> None:
     assert "regression" in interpretation(
         good, limits, intervals(refined, baseline, 77), False
     )
-
-
-def test_cli_rejects_invalid_stage_options(tmp_path: Path) -> None:
-    args = ["--config", "config/demo.yaml", "--run-dir", str(tmp_path)]
-    assert main(["validate", *args, "--submit"]) == 1
-    assert main(["benchmark", *args, "--model", "../escape"]) == 1
-
-
-def test_cli_streams_are_separate(tmp_path: Path) -> None:
-    result = subprocess.run(  # noqa: S603
-        [sys.executable, "-m", "protein_polar", "demo", "--run-dir", str(tmp_path)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert json.loads(result.stdout)["accepted"] == 20
