@@ -227,6 +227,7 @@ def generate(
 
 def scan(run: Run, options: ScanOptions) -> Row:
     """Generate or resume a named set of scans and stage pending ORCA jobs."""
+    run.complete("fragment")
     folder = run.out / "scans" / options.name
     groups = candidates(run, options)
     identity = {
@@ -254,7 +255,6 @@ def scan(run: Run, options: ScanOptions) -> Row:
                     samples(run, image)
             coverage = read(folder / "coverage.json")
         else:
-            run.complete("fragment")
             images, coverage = generate(run, folder, options, groups)
             files = [
                 folder / "images.jsonl",

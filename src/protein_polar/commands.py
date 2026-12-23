@@ -21,16 +21,19 @@ from .execution import SLURM_COMMANDS, Executor, execute_labels
 from .explore import explore
 from .export import export
 from .fit import fit
-from .fragment import fragment
+from .jobs import PREFLIGHT_FAMILIES
 from .label import label
-from .pipeline import pipeline
-from .prepare import prepare
+from .pipeline import (
+    extract_fragments,
+    initialize,
+    pipeline,
+    prepare_system,
+    select_families,
+)
 from .repair import repair
 from .sample import sample
 from .scan import ScanOptions, scan, scan_plan
 from .scan_qm import collect_scan
-from .select import select
-from .solvate import solvate
 from .source import ingest, location
 from .stages import JOB_STAGES, STAGES
 from .storage import Row, Run
@@ -87,7 +90,9 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
     stage = args.stage
     spec = STAGES[stage]
     counts = run.cfg.labels_by_split
-    preflight = min(12, counts["train"])
+    preflight = min(
+        PREFLIGHT_FAMILIES * run.cfg.fragments.structures_per_family, counts["train"]
+    )
     target = run.cfg.labels if args.expand else preflight
     estimates = {
         "run": target,
@@ -164,10 +169,7 @@ def scan_stage(run: Run, args: argparse.Namespace) -> Row:
         }
     if not (run.out / "run.json").is_file():
         raise ValueError("Scan requires an existing run. Run fragment first")
-    if run.cfg.source:
-        ingest(run)
-    else:
-        run.initialize()
+    initialize(run, args.stage)
     if args.stage == "scan":
         return scan(run, options)
     return collect_scan(run, folder)
@@ -224,16 +226,13 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         return ingest(run)
     if args.stage == "demo":
         return demo(run)
-    if args.stage == "repair" or run.cfg.source:
-        ingest(run)
-    else:
-        run.initialize()
+    initialize(run, args.stage)
     local: dict[str, Callable[[Run], Row]] = {
-        "prepare": solvate if run.cfg.source else prepare,
+        "prepare": prepare_system,
         "repair": repair,
         "sample": partial(sample, submit=args.submit, poll=args.poll_seconds),
-        "fragment": fragment,
-        "select": select,
+        "fragment": extract_fragments,
+        "select": select_families,
         "collect": collect,
         "validate": validate,
     }

@@ -5,13 +5,12 @@ from ase.data import atomic_numbers
 
 from .benchmark import development, score
 from .collect import collect
-from .fragment import fragment
 from .geometry import Array
 from .label import label
 from .orca import BOHR_A, PROTOCOL
-from .prepare import electrons, prepare
+from .pipeline import extract_fragments, initialize, prepare_system, select_families
+from .prepare import electrons
 from .sample import sample
-from .select import select
 from .storage import Row, Run, rows, save, write
 from .validate import validate
 
@@ -93,10 +92,13 @@ def demo(run: Run) -> Row:
     """Run the bundled small CPU-only example through dataset assembly."""
     if not run.cfg.fixture:
         raise ValueError("Demo requires a fixture configuration")
-    run.initialize()
-    for stage in (prepare, sample, fragment, select):
-        stage(run)
-    if not (run.out / "qm/round_00.jsonl").exists():
+    if (run.out / "qm/round_00.jsonl").exists():
+        # Keep the exact selection behind an existing demo, including legacy runs.
+        initialize(run, "label")
+    else:
+        run.initialize()
+        for stage in (prepare_system, sample, extract_fragments, select_families):
+            stage(run)
         label(run)
     fixture_batch(run)
     label(run, expand=True, budget=1.0)
