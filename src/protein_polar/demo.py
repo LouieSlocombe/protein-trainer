@@ -6,6 +6,7 @@ from ase.data import atomic_numbers
 from .benchmark import development, score
 from .collect import collect
 from .geometry import Array
+from .jobs import round_manifest
 from .label import label
 from .orca import BOHR_A, PROTOCOL
 from .pipeline import extract_fragments, initialize, prepare_system, select_families
@@ -70,7 +71,7 @@ ORCA TERMINATED NORMALLY
 
 def fixture_batch(run: Run, round_id: int = 0) -> Row:
     """Fill missing fixture attempts and exercise the production collector."""
-    for job in rows(run.out / f"qm/round_{round_id:02d}.jsonl"):
+    for job in rows(round_manifest(run, round_id)):
         fixture_output(run, job)
     return collect(run)
 
@@ -92,7 +93,7 @@ def demo(run: Run) -> Row:
     """Run the bundled small CPU-only example through dataset assembly."""
     if not run.cfg.fixture:
         raise ValueError("Demo requires a fixture configuration")
-    if (run.out / "qm/round_00.jsonl").exists():
+    if round_manifest(run, 0).exists():
         # Keep the exact selection behind an existing demo, including legacy runs.
         initialize(run, "label")
     else:

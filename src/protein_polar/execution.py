@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .collect import collect, inspect_job
-from .label import attempt_number, jobs, label, preflight
+from .jobs import jobs, preflight, round_manifest
+from .label import attempt_number, label
 from .storage import Row, Run, encode, exclusive, read, rows, save
 from .workflow import resources, run_orca, wait_for_array
 
@@ -146,7 +147,7 @@ def wave(
     run: Run, executor: Executor, *, expand: bool, budget: float | None, round_id: int
 ) -> Row:
     """Retry eligible attempts only, keeping failed archives in the cost estimate."""
-    manifest = run.out / f"qm/round_{round_id:02d}.jsonl"
+    manifest = round_manifest(run, round_id)
     for _ in range(run.cfg.reference.max_retries + 2):
         label(run, expand=expand, budget=budget, round_id=round_id)
         work = list(rows(manifest))
@@ -185,7 +186,7 @@ def execute_labels(
         reconcile(run, executor.poll)
         work = jobs(run, round_id)
         recover(run, work)
-        manifest = run.out / "qm/round_00.jsonl"
+        manifest = round_manifest(run, 0)
         expanded = False
         if manifest.exists():
             collect(run)

@@ -1,5 +1,7 @@
 """Stable reference job identities and pilot selection order."""
 
+from pathlib import Path
+
 from .fragment import samples
 from .orca import PROTOCOL
 from .storage import Row, Run, digest, rows
@@ -75,10 +77,14 @@ def preflight(work: list[Row]) -> list[Row]:
     return [j for j in train if j["family_id"] in order[:PREFLIGHT_FAMILIES]]
 
 
+def round_manifest(run: Run, round_id: int) -> Path:
+    """Give each reference round a single canonical manifest path."""
+    return run.out / f"qm/round_{round_id:02d}.jsonl"
+
+
 def staged_jobs(run: Run, round_id: int, expected: list[Row]) -> list[Row]:
     """Only the pilot may be staged as a partial manifest during preflight."""
-    path = run.out / f"qm/round_{round_id:02d}.jsonl"
-    staged = list(rows(path))
+    staged = list(rows(round_manifest(run, round_id)))
     if staged != expected and (round_id or staged != preflight(expected)):
         raise ValueError("QM manifest differs from selection")
     return staged

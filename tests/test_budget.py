@@ -2,9 +2,22 @@ from pathlib import Path
 
 import pytest
 
+from protein_polar.collect import collect
 from protein_polar.demo import fixture_batch
 from protein_polar.label import label
 from protein_polar.storage import Run, read, rows, save, save_rows
+
+
+def test_duplicate_round_name_cannot_double_count_results(pool: Run) -> None:
+    label(pool)
+    fixture_batch(pool)
+    report = pool.out / "qm/cost.json"
+    before = read(report)
+    alias = pool.out / "qm/round_0.jsonl"
+    alias.write_bytes(alias.with_name("round_00.jsonl").read_bytes())
+    with pytest.raises(ValueError, match="Unexpected round manifest"):
+        collect(pool)
+    assert read(report) == before
 
 
 def test_expansion_rechecks_preflight_before_staging(pool: Run) -> None:

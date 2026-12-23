@@ -8,7 +8,7 @@ import numpy as np
 from ase import Atoms
 from ase.io import write as write_ase
 
-from .jobs import jobs, preflight, staged_jobs
+from .jobs import jobs, preflight, round_manifest, staged_jobs
 from .orca import parse
 from .storage import Row, Run, checksum, digest, read, save, save_rows, write
 
@@ -153,6 +153,8 @@ def collect(run: Run) -> Row:
     records = []
     for path in sorted(root.glob("round_*.jsonl")):
         round_id = int(path.stem.removeprefix("round_"))
+        if round_id < 0 or path != round_manifest(run, round_id):
+            raise ValueError(f"Unexpected round manifest name: {path.name}")
         expected = jobs(run, round_id)
         for job in staged_jobs(run, round_id, expected):
             if run.cfg.sampling.split(job["replica"]) != job["split"]:

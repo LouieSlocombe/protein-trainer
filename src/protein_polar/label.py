@@ -5,7 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .collect import account, inspect_job
-from .jobs import jobs, preflight, protocol_id, staged_jobs
+from .jobs import jobs, preflight, protocol_id, round_manifest, staged_jobs
 from .orca import parse, render, xyz
 from .storage import Row, Run, read, save_rows, write
 from .workflow import batch, orca_ranks
@@ -118,8 +118,7 @@ def label(
     if not 0 <= round_id <= run.cfg.exploration.max_rounds_before_review:
         raise ValueError("Round outside configured review window")
     work = jobs(run, round_id)
-    root = run.out / "qm"
-    manifest = root / f"round_{round_id:02d}.jsonl"
+    manifest = round_manifest(run, round_id)
     if round_id or expand:
         if round_id and manifest.exists():
             staged_jobs(run, round_id, work)
