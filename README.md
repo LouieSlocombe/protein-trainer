@@ -208,6 +208,76 @@ with the matching `REF_forces` component in eV/Å. Repeat for multiple atoms
 and halve the displacement to check sensitivity. Resolve discrepancies before
 continuing with the preflight.
 
+## Geodesic scans
+
+After `fragment`, use `scan` to interpolate a training fragment between its
+existing A and B geometries with
+[reactiontools](https://github.com/LouieSlocombe/reactiontools). The endpoints
+set the scan range. Each path uses a single shell with the same atoms, caps,
+charge and spin throughout. These are local, unrelaxed paths. A torsion scan
+covers the existing perturbation, which can be just a few degrees.
+
+For example, after the CPU smoke example above, preview the available sites
+and stage one five-image path per available kind.
+
+```bash
+opts=(--config config/smoke.yaml --run-dir work/small --scan-name local)
+protein-polar scan "${opts[@]}" --dry-run
+protein-polar scan "${opts[@]}" --images 5 --per-kind 1
+```
+
+| `--scan-kind` | Coordinate measured on each image |
+| --- | --- |
+| `backbone` | Changing φ or ψ dihedral in degrees |
+| `sidechain` | χ1 dihedral in degrees |
+| `hbond` | Donor–acceptor distance in Å |
+| `salt` | Oppositely charged contact distance in Å |
+| `water` | Partner–O–H1–H2 orientation dihedral in degrees |
+| `ion` | Partner–ion distance in Å |
+| `close` | Short contact distance in Å |
+| `custom` | Aligned RMSD from A in Å for manually defined sites |
+
+Repeat `--scan-kind` or `--site` to filter the training candidates by kind or
+exact site name. Scans take the first eligible paths in fragment index order,
+independently of pilot quotas. `--shell` selects `small` (default) or `large`.
+Use at least three images including both endpoints. Use another `--scan-name`
+when changing options. For example, to inspect a single water orientation,
+
+```bash
+protein-polar scan --config config/smoke.yaml --run-dir work/small \
+    --scan-name hydration --scan-kind water --images 7 --shell large
+```
+
+Inspect `scans/<name>/coverage.json`, `rejected.jsonl`, `paths/*.xyz` and
+`images.jsonl` under the run directory. Missing kinds have an explicit
+shortfall. Each path retains the parent frame, family, replica, atom map and
+split. The scan checks bonds, contacts and alpha-carbon chirality. The
+reported path fraction uses cumulative Cartesian displacement. Geodesic
+images can move neighbouring atoms and need not be evenly spaced in the
+measured coordinate.
+
+The command stages a separate ORCA queue and prints the pending task count
+and script paths. Identical images within the scan share one job. Scan
+calculations are outside the pilot budget and dataset. Review costs and
+[configure ORCA](#reference-calculations) before launching any work. Set
+`ORCA_NPROCS` when staging parallel Slurm jobs. Fixture runs omit launchers.
+
+Run `bash "$LOCAL"` inside a suitable allocation with `LOCAL` set to
+`batch.local`. Alternatively, when `batch.tasks` is positive, set `TASKS`
+and `SLURM` to `batch.tasks` and `batch.slurm`, then use
+`sbatch --array="0-$((TASKS-1))" "$SLURM"`. After the jobs finish, collect
+the first example with
+
+```bash
+protein-polar collect-scan "${opts[@]}"
+```
+
+`energies.csv` gives the coordinate, status, total energy and energy relative
+to image zero for each path. Missing energies stay blank. `results.jsonl`
+also includes forces and provenance. Inspect `qm/quarantine.jsonl` for failed
+attempts. Rerun the same scan command to stage remaining jobs. The original
+pilot labels and blind set stay separate.
+
 ## Benchmarks and training
 
 Use a separate Conda environment with this package, compatible PyTorch,

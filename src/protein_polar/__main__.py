@@ -29,6 +29,8 @@ from .pipeline import pipeline
 from .prepare import prepare
 from .repair import repair
 from .sample import sample
+from .scan import KINDS, ScanOptions, scan, scan_plan
+from .scan_qm import collect_scan
 from .select import select
 from .solvate import solvate
 from .source import ingest, location
@@ -43,6 +45,8 @@ STAGES = {
     "sample": ("prepare", "trajectories/"),
     "fragment": ("sample", "fragments/index.jsonl"),
     "select": ("fragment", "selection/round_00.jsonl"),
+    "scan": ("fragment", "scans/"),
+    "collect-scan": ("scan", "scans/"),
     "label": ("select", "qm/"),
     "collect": ("label", "data/manifest.jsonl"),
     "benchmark": ("collect", "runs/"),
@@ -73,6 +77,14 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--budget-core-hours", type=float)
     cli.add_argument("--poll-seconds", type=float, default=30.0)
     cli.add_argument("--round", type=int, default=0)
+    cli.add_argument("--scan-name", default="geodesic", help="Isolated scan directory")
+    cli.add_argument(
+        "--scan-kind", action="append", choices=[*KINDS.values(), "custom"]
+    )
+    cli.add_argument("--site", action="append", help="Restrict scans to a site name")
+    cli.add_argument("--images", type=int, default=5, help="Images including A and B")
+    cli.add_argument("--per-kind", type=int, default=1, help="Paths per scan kind")
+    cli.add_argument("--shell", choices=["small", "large"], default="small")
     cli.add_argument(
         "--workers", type=int, default=1, help="Maximum concurrent local ORCA processes"
     )
@@ -213,10 +225,46 @@ def reference(run: Run, args: argparse.Namespace) -> Row:
     )
 
 
+def scan_stage(run: Run, args: argparse.Namespace) -> Row:
+    """Keep scans independent of the pilot's four-label families and budget."""
+    options = ScanOptions(
+        name=args.scan_name,
+        kinds=args.scan_kind or [],
+        sites=args.site or [],
+        shell=args.shell,
+        images=args.images,
+        per_kind=args.per_kind,
+    )
+    folder = run.out / "scans" / options.name
+    if args.submit or args.execute_local or args.expand:
+        raise ValueError("Scans stage launchers only. Review the pending jobs first")
+    if args.dry_run:
+        if args.stage == "scan":
+            return scan_plan(run, options)
+        manifest = folder / "qm/jobs.jsonl"
+        return {
+            "stage": args.stage,
+            "output": str(folder / "energies.csv"),
+            "missing": [] if manifest.is_file() else [str(manifest)],
+            "submit": False,
+        }
+    if not (run.out / "run.json").is_file():
+        raise ValueError("Scan requires an existing run. Run fragment first")
+    if run.cfg.source:
+        ingest(run)
+    else:
+        run.initialize()
+    if args.stage == "scan":
+        return scan(run, options)
+    return collect_scan(run, folder)
+
+
 def execute(run: Run, args: argparse.Namespace) -> Row:
     """Dispatch a stage after validating immutable run inputs."""
     if run.seed < 0:
         raise ValueError("Seed must be nonnegative")
+    if args.stage in {"scan", "collect-scan"}:
+        return scan_stage(run, args)
     if args.dry_run:
         return plan(run, args)
     if args.stage == "run":
