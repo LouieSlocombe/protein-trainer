@@ -7,11 +7,10 @@ from io import StringIO
 from pathlib import Path
 
 from .collect import inspect_job
-from .execution import recover
+from .execution import stage_queue
 from .geometry import GEOMETRY_FIELDS, geometry_hash
-from .label import protocol_id, stage_job
+from .jobs import protocol_id
 from .storage import Row, Run, digest, rows, save_rows, write
-from .workflow import batch, orca_ranks
 
 
 def _jobs(run: Run, images: list[Row]) -> dict[str, Row]:
@@ -52,22 +51,9 @@ def _jobs(run: Run, images: list[Row]) -> dict[str, Row]:
 
 def stage(run: Run, folder: Path, images: list[Row]) -> Row:
     """Prepare launchers for pending images without executing or submitting them."""
-    scan = replace(run, out=folder.resolve())
     jobs = list(_jobs(run, images).values())
-    manifest = scan.out / "qm/jobs.jsonl"
-    if manifest.exists() and list(rows(manifest)) != jobs:
-        raise ValueError("Scan jobs differ from the existing manifest")
-    recover(scan, jobs)
-    commands = [
-        command
-        for job in jobs
-        if (command := stage_job(scan, job, context="scan")) is not None
-    ]
-    save_rows(manifest, jobs)
-    launch: Row = {"tasks": 0}
-    if not run.cfg.fixture:
-        launch = batch(scan, "scan", commands, submit=False, mpi_ranks=orca_ranks())
-    return {"planned": len(jobs), "pending": len(commands), "batch": launch}
+    launch = stage_queue(run, folder, "scan", jobs, context="scan")
+    return {"images": len(images), "planned": len(jobs), **launch}
 
 
 def _table(records: list[Row]) -> str:
@@ -98,7 +84,11 @@ def _table(records: list[Row]) -> str:
 
 
 def collect_scan(run: Run, folder: Path) -> Row:
-    """Verify each unique calculation once and map energies back to ordered paths."""
+    """Verify each unique calculation once and map energies back to ordered paths.
+
+    Status counts refer to images. The nested job counts match the staged tasks,
+    which are fewer when several images share a geometry.
+    """
     images = list(rows(folder / "images.jsonl"))
     jobs = _jobs(run, images)
     root = folder / "qm"
@@ -132,10 +122,13 @@ def collect_scan(run: Run, folder: Path) -> Row:
     save_rows(output, records)
     write(folder / "energies.csv", [_table(records)])
     counts = Counter(item["status"] for item in records)
+    unique = Counter(item["status"] for item in results.values())
     return {
+        "images": len(records),
         "accepted": counts["accepted"],
         "pending": counts["pending"],
         "quarantined": counts["quarantined"],
+        "jobs": {k: unique[k] for k in ("accepted", "pending", "quarantined")},
         "failed_attempts": len(failures),
         "complete_scans": len(origins.keys() - incomplete),
         "results": str(output),

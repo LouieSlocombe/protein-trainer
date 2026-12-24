@@ -8,9 +8,18 @@ import numpy as np
 from ase import Atoms
 from ase.io import write as write_ase
 
-from .jobs import jobs, preflight, round_manifest, staged_jobs
+from . import archive
+from .boundary import sensitivity
+from .jobs import (
+    jobs,
+    preflight,
+    retired_jobs,
+    round_manifest,
+    size_bin,
+    staged_jobs,
+)
 from .orca import parse
-from .storage import Row, Run, checksum, digest, read, save, save_rows, write
+from .storage import Row, Run, digest, read, save, save_rows, write
 
 
 def fingerprint(species: list[str], pos: list[list[float]]) -> str:
@@ -38,25 +47,6 @@ def extxyz(job: Row) -> str:
     return stream.getvalue()
 
 
-def _verified_result(job: Row, attempt: Path, expected: Row | None) -> Row:
-    """Seal raw files on first acceptance and reject edits, even if still valid."""
-    data = parse(job, attempt)
-    hashes = {
-        "geometry.xyz": checksum(attempt / "geometry.xyz"),
-        "orca.inp": checksum(attempt / "orca.inp"),
-        "orca.out": data["output_hash"],
-        "orca.engrad": data["gradient_hash"],
-    }
-    if expected is None:
-        hashes["status.json"] = checksum(attempt / "status.json")
-        save(attempt / "accepted.json", hashes)
-    else:
-        for name, value in hashes.items():
-            if expected.get(name) != value:
-                raise ValueError(f"Archived {name} changed after acceptance")
-    return data
-
-
 def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
     """Preserve all attempts and quarantine failures with specific reasons."""
     directory = run.out / "qm" / job["job_id"]
@@ -64,27 +54,35 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
     unknown = False
     result: Row = {"status": "pending"}
     for attempt in sorted(directory.glob("attempt_*")):
-        status = attempt / "status.json"
-        receipt = attempt / "accepted.json"
+        if not archive.finished(attempt):
+            break
         try:
-            expected = read(receipt) if receipt.exists() else None
-            if expected is None and not status.is_file():
-                break
-            if expected is not None and (
-                not status.is_file() or checksum(status) != expected.get("status.json")
-            ):
+            edited = archive.changed(attempt)
+            if "status.json" in edited:
                 unknown = True
-                raise ValueError("Archived status.json changed after acceptance")
-            timing = read(status)
+                raise ValueError("Archived status.json changed after completion")
+            allocation = attempt / "allocation.json"
+            timing = read(
+                allocation if allocation.is_file() else attempt / "status.json"
+            )
             unknown |= timing.get("timing_unknown", False)
             hours = timing["cores"] * timing["elapsed_s"] / 3600
             if not np.isfinite(hours) or hours < 0:
                 raise ValueError("Invalid core-hours")
             total += hours
-            data = _verified_result(job, attempt, expected)
+            if edited:
+                names = ", ".join(edited)
+                raise ValueError(f"Archived {names} changed after completion")
+            data = parse(job, attempt)
+            if archive.receipt(attempt) is None:
+                archive.seal(attempt, archive.ACCEPTED)
         except (ValueError, OSError, KeyError, TypeError) as error:
             failures.append(
-                {"job_id": job["job_id"], "attempt": str(attempt), "reason": str(error)}
+                {
+                    **{k: job[k] for k in ("job_id", "family_id") if k in job},
+                    "attempt": str(attempt),
+                    "reason": str(error),
+                }
             )
             result = {"status": "quarantined"}
         else:
@@ -98,35 +96,57 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
 
 
 def account(run: Run, results: list[Row], *, pilot: list[Row] | None = None) -> Row:
-    """Estimate total pilot cost by atom-count bins, including failed attempts."""
+    """Track the pilot and each acquisition round, including failed attempts.
+
+    Pilot costs per atom-count bin supply the forecast for every remaining job.
+    """
     if pilot is None:
         pilot = jobs(run)
-    check = {j["job_id"] for j in preflight(pilot)}
-    measured = [j for j in results if not j["round"]]
-    accepted = {j["job_id"] for j in measured if j["status"] == "accepted"}
-    elapsed = sum(j["core_hours"] for j in measured)
+    groups: dict[int, list[Row]] = defaultdict(list)
+    for job in results:
+        groups[job["round"]].append(job)
+    retired: dict[int, list[Row]] = defaultdict(list)
+    for job in retired_jobs(run):
+        retired[job["round"]].append(inspect_job(run, job, []))
+    accepted = {j["job_id"] for j in results if j["status"] == "accepted"}
     bins: dict[int, list[float]] = defaultdict(list)
-    for job in measured:
+    for job in groups[0]:
         if job["status"] == "accepted":
-            bins[len(job["species"]) // 50].append(job["core_hours"])
-    mean = elapsed / max(1, len(accepted))
+            bins[size_bin(job)].append(job["core_hours"])
+    spent = sum(j["core_hours"] for j in groups[0] + retired[0])
+    mean = spent / max(1, sum(map(len, bins.values())))
     rate = {k: sum(values) / len(values) for k, values in bins.items()}
-    remaining = sum(
-        rate.get(len(j["species"]) // 50, mean)
-        for j in pilot
-        if j["job_id"] not in accepted
-    )
+
+    def budget(round_id: int, work: list[Row]) -> Row:
+        measured = groups[round_id] + retired[round_id]
+        used = sum(j["core_hours"] for j in measured)
+        remaining = [j for j in work if j["job_id"] not in accepted]
+        return {
+            "spent_core_hours": used,
+            "forecast_core_hours": used
+            + sum(rate.get(size_bin(j), mean) for j in remaining),
+            "jobs_with_unknown_timing": sum(j["timing_unknown"] for j in measured),
+            "remaining_jobs": len(remaining),
+            "retired_jobs": len(retired[round_id]),
+        }
+
+    total = budget(0, pilot)
     return {
-        "preflight_complete": check <= accepted,
-        "pilot_spent_core_hours": elapsed,
-        "jobs_with_unknown_timing": sum(j["timing_unknown"] for j in measured),
+        "preflight_complete": {j["job_id"] for j in preflight(run, pilot)} <= accepted,
+        "pilot_spent_core_hours": total["spent_core_hours"],
+        "jobs_with_unknown_timing": total["jobs_with_unknown_timing"],
         "mean_core_hours": mean,
         "bin_means": rate,
-        "forecast_core_hours": elapsed + remaining,
-        "extrapolated_bins": sorted(
-            {len(j["species"]) // 50 for j in pilot} - rate.keys()
+        "forecast_core_hours": total["forecast_core_hours"],
+        "extrapolated_bins": sorted({size_bin(j) for j in pilot} - rate.keys()),
+        "retired_jobs": total["retired_jobs"],
+        "rounds": {str(k): budget(k, groups[k]) for k in sorted(groups) if k},
+        "total_core_hours": sum(
+            j["core_hours"]
+            for work in (groups, retired)
+            for measured in work.values()
+            for j in measured
         ),
-        "total_core_hours": sum(j["core_hours"] for j in results),
     }
 
 
@@ -162,19 +182,23 @@ def collect(run: Run) -> Row:
             records.append(inspect_job(run, job, failures))
     if not records:
         raise ValueError("Run label before collect")
-    tokens = {fingerprint(j["species"], j["pos"]) for j in records}
+    # Retired families keep their history but leave the training and test data.
+    retired = [inspect_job(run, job, failures) for job in retired_jobs(run)]
+    archived = records + retired
+    tokens = {fingerprint(j["species"], j["pos"]) for j in archived}
     tokens.update(
-        digest(j[k]) for j in records for k in ("frame_id", "family_id", "sample_id")
+        digest(j[k]) for j in archived for k in ("frame_id", "family_id", "sample_id")
     )
     save(run.out / "data/exclusions.json", {"tokens": sorted(tokens)})
     counts = Counter(j["family_id"] for j in records if j["status"] == "accepted")
     for job in records:
         job["complete_family"] = counts[job["family_id"]] == 4
+    development = [j for j in records if j["split"] != "blind_test"]
     write_partition(
-        run.out / "data",
-        [j for j in records if j["split"] != "blind_test"],
-        {"train": "train", "validation": "valid"},
+        run.out / "data", development, {"train": "train", "validation": "valid"}
     )
+    boundary = sensitivity(development, run.cfg.criteria)
+    save(root / "boundary.json", boundary)
     write_partition(
         run.out / "reserved",
         [j for j in records if j["split"] == "blind_test"],
@@ -187,5 +211,6 @@ def collect(run: Run) -> Row:
         "accepted": sum(counts.values()),
         "complete_families": sum(n == 4 for n in counts.values()),
         "failed_attempts": len(failures),
+        "boundary_sensitive_families": boundary["sensitive"],
         "cost": cost,
     }

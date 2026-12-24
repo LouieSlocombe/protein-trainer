@@ -9,7 +9,8 @@ from ase.io import iread
 
 from protein_polar.collect import collect
 from protein_polar.demo import demo, fixture_batch, fixture_output, harmonic
-from protein_polar.label import attempt_number, jobs, label
+from protein_polar.jobs import jobs
+from protein_polar.label import Budget, attempt_number, label
 from protein_polar.orca import (
     BOHR_A,
     HARTREE_EV,
@@ -17,7 +18,7 @@ from protein_polar.orca import (
     parse_engrad,
     verify_log,
 )
-from protein_polar.storage import Run, rows
+from protein_polar.storage import Run, read, rows, save
 from protein_polar.workflow import batch, run_orca
 
 
@@ -67,10 +68,10 @@ def test_orca_major_is_part_of_protocol(pool: Run) -> None:
     assert current["protocol_id"] != legacy["protocol_id"]
     assert current["job_id"] != legacy["job_id"]
     label(pool)
-    assert fixture_batch(pool)["accepted"] == 12
+    fixture_output(pool, current)
     log = pool.out / "qm" / current["job_id"] / "attempt_00/orca.out"
     log.write_text(log.read_text().replace("Version 7.", "Version 6."))
-    assert collect(pool)["accepted"] == 11
+    assert fixture_batch(pool)["accepted"] == 11
     assert "ORCA 7" in next(rows(pool.out / "qm/quarantine.jsonl"))["reason"]
 
 
@@ -115,7 +116,7 @@ def test_datasets(run: Run) -> None:
         assert {a.info["charge"] for a in records} == {0, 1}
     with pytest.raises(ValueError, match="already expanded"):
         label(run)
-    assert label(run, expand=True, budget=1)["pending"] == 0
+    assert label(run, expand=True, budget=Budget(1))["pending"] == 0
 
 
 def test_restage_preserves_existing_inputs(pool: Run) -> None:
@@ -170,6 +171,32 @@ def test_archive_checks_original_bytes(pool: Run, filename: str) -> None:
     assert result["cost"]["jobs_with_unknown_timing"] == expected_unknown
 
 
+@pytest.mark.usefixtures("stub")
+@pytest.mark.parametrize("filename", ["orca.engrad", "status.json"])
+def test_edits_before_first_collection_are_repeated(pool: Run, filename: str) -> None:
+    pool.cfg.fixture = False
+    label(pool)
+    job = jobs(pool)[0]
+    directory = pool.out / "qm" / job["job_id"]
+    run_orca(directory, 0)
+    assert attempt_number(pool, job) is None
+    path = directory / "attempt_00" / filename
+    if filename == "status.json":
+        save(path, {**read(path), "elapsed_s": 0.0})
+    else:
+        path.write_text(path.read_text().replace("\n0\n", "\n0.581\n", 1))
+    edited = path.read_bytes()
+
+    result = collect(pool)
+    assert result["accepted"] == 0
+    reason = next(rows(pool.out / "qm/quarantine.jsonl"))["reason"]
+    assert f"{filename} changed after completion" in reason
+    assert attempt_number(pool, job) == 1
+    run_orca(directory, 1)
+    assert collect(pool)["accepted"] == 1
+    assert path.read_bytes() == edited
+
+
 def test_failed_recovery_and_budget(pool: Run) -> None:
     with pytest.raises(ValueError, match="before collect"):
         collect(pool)
@@ -184,8 +211,8 @@ def test_failed_recovery_and_budget(pool: Run) -> None:
     result = collect(pool)
     assert result["failed_attempts"] == 1
     assert result["complete_families"] == 2
-    with pytest.raises(ValueError, match="budget"):
-        label(pool, expand=True, budget=100)
+    with pytest.raises(ValueError, match="preflight"):
+        label(pool, expand=True, budget=Budget(100))
     assert label(pool)["pending"] == 1
     fixture_output(pool, first, 1)
     cost = collect(pool)["cost"]
@@ -193,13 +220,13 @@ def test_failed_recovery_and_budget(pool: Run) -> None:
     assert cost["pilot_spent_core_hours"] == pytest.approx(13 / 3600)
     assert "corrupted" in path.read_text()
     with pytest.raises(ValueError, match="budget"):
-        label(pool, expand=True, budget=0.00001)
-    assert label(pool, expand=True, budget=1)["pending"] == 8
+        label(pool, expand=True, budget=Budget(0.00001))
+    assert label(pool, expand=True, budget=Budget(1))["pending"] == 8
     (directory / "attempt_01/orca.out").write_text("SCF NOT CONVERGED")
     assert collect(pool)["failed_attempts"] == 2
     assert attempt_number(pool, first) is None
     with pytest.raises(ValueError, match="preflight"):
-        label(pool, expand=True, budget=1)
+        label(pool, expand=True, budget=Budget(1))
 
 
 @pytest.mark.usefixtures("stub")

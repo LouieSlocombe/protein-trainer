@@ -5,7 +5,16 @@ import pytest
 
 from protein_polar.orca import HARTREE_EV
 from protein_polar.scan_qm import collect_scan, stage
-from protein_polar.storage import Row, Run, digest, exclusive, read, rows, save_rows
+from protein_polar.storage import (
+    Row,
+    Run,
+    digest,
+    exclusive,
+    read,
+    rows,
+    save,
+    save_rows,
+)
 from protein_polar.workflow import run_orca
 
 
@@ -59,16 +68,16 @@ def test_collect_shared_images(run: Run, monkeypatch: pytest.MonkeyPatch) -> Non
     assert records[2]["relative_energy_eV"] is None
     assert records[3]["relative_energy_eV"] == 0
 
-    run_orca(first, 0)
     run_orca(middle, 0)
     # A nonzero offset distinguishes the two paths' opposite energy references.
-    out = first / "attempt_00/orca.out"
-    out.write_text(out.read_text().replace("ENERGY 0.0", "ENERGY -1.0"))
+    monkeypatch.setenv("STANDIN_ENERGY", "-1.0")
+    run_orca(first, 0)
     grad = first / "attempt_00/orca.engrad"
-    grad.write_text(grad.read_text().replace("3\n0\n", "3\n-1.0\n", 1))
     summary = collect_scan(run, folder)
-    assert summary["accepted"] == 6
+    assert summary["accepted"] == summary["images"] == 6
+    assert summary["jobs"] == {"accepted": 3, "pending": 0, "quarantined": 0}
     assert summary["complete_scans"] == 2
+    assert collect_scan(run, folder) == summary
     assert stage(run, folder, images)["batch"] == {"tasks": 0}
     with (folder / "energies.csv").open() as stream:
         profile = list(csv.DictReader(stream))
@@ -122,6 +131,68 @@ def test_scan_recovers_only_after_worker_exits(run: Run) -> None:
     stage(run, folder, images)
     assert not status.exists()
     assert collect_scan(run, folder)["quarantined"] == 2
+
+
+@pytest.mark.usefixtures("stub")
+def test_lost_scan_workers_exhaust_their_retries(run: Run) -> None:
+    run.cfg.fixture = False
+    folder = run.out / "scans"
+    images = paths(run)
+    save_rows(folder / "images.jsonl", images)
+    assert stage(run, folder, images)["pending"] == 3
+    root = folder / "qm"
+    directories = [root / job["job_id"] for job in rows(root / "jobs.jsonl")]
+    assert run.cfg.reference.max_retries == 1
+    for name, retries in (("attempt_00", 3), ("attempt_01", 0)):
+        for directory in directories:
+            (directory / name).mkdir()
+            (directory / name / "orca.out").write_text("partial")
+        launch = stage(run, folder, images)
+        assert (launch["planned"], launch["pending"]) == (3, retries)
+    result = collect_scan(run, folder)
+    assert result["quarantined"] == result["images"] == 6
+    assert result["jobs"] == {"accepted": 0, "pending": 0, "quarantined": 3}
+    assert result["failed_attempts"] == 6
+    assert (directories[0] / "attempt_00/orca.out").read_text() == "partial"
+    assert not (run.out / "qm").exists()
+
+
+@pytest.mark.usefixtures("stub")
+@pytest.mark.parametrize("task", ["77_0", None])
+def test_scan_recovery_needs_evidence_from_other_hosts(
+    run: Run, monkeypatch: pytest.MonkeyPatch, task: str | None
+) -> None:
+    run.cfg.fixture = False
+    folder = run.out / "scans"
+    images = paths(run)
+    stage(run, folder, images)
+    job = next(rows(folder / "qm/jobs.jsonl"))
+    attempt = folder / "qm" / job["job_id"] / "attempt_00"
+    started = attempt / "started.json"
+    save(started, {"host": "elsewhere", "pid": 1, "slurm_task": task})
+    queue = ["RUNNING", ""]
+    monkeypatch.setattr("protein_polar.execution.scheduler", lambda _: queue.pop(0))
+    monkeypatch.setattr("protein_polar.execution.shutil.which", lambda _: None)
+    with pytest.raises(ValueError, match="Cannot tell whether"):
+        stage(run, folder, images)
+    if task:
+        monkeypatch.setattr("protein_polar.execution.shutil.which", lambda name: name)
+        usage = {task: {"cores": 2, "elapsed_s": 1800}}
+        monkeypatch.setattr(
+            "protein_polar.execution.accounting", lambda _: ({task: "TIMEOUT"}, usage)
+        )
+        with pytest.raises(ValueError, match="77_0 is still active"):
+            stage(run, folder, images)
+    else:
+        started.unlink()
+    assert not (attempt / "status.json").exists()
+    assert stage(run, folder, images)["pending"] == 3
+    assert read(attempt / "status.json")["reason"] == "Interrupted ORCA worker"
+    save_rows(folder / "images.jsonl", images)
+    collect_scan(run, folder)
+    image = next(rows(folder / "results.jsonl"))
+    assert image["timing_unknown"] is (task is None)
+    assert image["core_hours"] == (1 if task else 0)
 
 
 def test_scan_rejects_changed_input(run: Run) -> None:

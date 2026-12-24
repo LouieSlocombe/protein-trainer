@@ -1,0 +1,35 @@
+# Decisions for the final evaluation. Only the authors of the study can make them.
+# Copy this file, replace every null and freeze it with
+#   protein-polar evaluate --plan FILE --config ... --run-dir ...
+# before anyone opens the blind set. The criteria of the run configuration also apply.
+schema_version: 1
+
+# Name of the refined model. It needs a current benchmark, a verified export, finished
+# trials and observables under this name. F0 needs the same.
+candidate: null
+
+# What the model will be used for, and what this evaluation does not cover.
+scope: null
+limitations: null
+
+# Side-chain populations in bins centred at -60, 60 and 180 degrees.
+primary_observable: chi1_populations
+reference:
+  # Independent measurement, such as a citation. A simulation is only a comparator.
+  source: null
+  # Largest uncertainty of one population.
+  uncertainty: null
+  # Residue labels as listed in observables/classical.json, for example
+  #   A:12: [0.7, 0.2, 0.1]
+  populations: null
+
+tolerances:
+  # Largest acceptable mean population deviation from the reference, between 0 and 1.
+  primary_deviation: null
+  # Largest acceptable share of families whose reference depends on the boundary.
+  boundary_sensitive_fraction: null
+
+# Fragment classes that must not deteriorate, with the largest acceptable increase of
+# the gap error over F0 in kcal/mol, for example
+#   hydration: 0.1
+critical_classes: null

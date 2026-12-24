@@ -14,15 +14,20 @@ import yaml
 from openmm import OpenMMException
 
 from .benchmark import benchmark
+from .bundle import pack
 from .collect import collect
 from .config import NAME_PATTERN, Source
 from .demo import demo
+from .dynamics import dynamics
+from .ensemble import observe
+from .evaluate import evaluate
 from .execution import SLURM_COMMANDS, Executor, execute_labels
 from .explore import explore
 from .export import export
 from .fit import fit
+from .forces import STEPS_A, check_forces
 from .jobs import PREFLIGHT_FAMILIES
-from .label import label
+from .label import Budget, label
 from .pipeline import (
     extract_fragments,
     initialize,
@@ -31,6 +36,7 @@ from .pipeline import (
     select_families,
 )
 from .repair import repair
+from .replace import replace
 from .sample import sample
 from .scan import ScanOptions, scan, scan_plan
 from .scan_qm import collect_scan
@@ -101,6 +107,9 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
         "fit": len(run.cfg.fit.member_seeds) if args.committee else 1,
         "benchmark": int(not args.predictions),
         "export": 1,
+        "check-forces": 2 * len(STEPS_A) * args.atoms + 1,
+        "dynamics": counts["train"] and len(run.cfg.sampling.split_by_replica["train"]),
+        "evaluate": 2,
         "explore": 0 if args.acquire else len(args.members),
     }
 
@@ -131,6 +140,11 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
     }
 
 
+def budget_options(args: argparse.Namespace) -> Budget:
+    """Combine the approved ceiling with any explicit review of missing costs."""
+    return Budget(args.budget_core_hours, args.accept_unknown_costs)
+
+
 def reference(run: Run, args: argparse.Namespace) -> Row:
     """Keep input generation the default until an executor is selected."""
     if args.submit or args.execute_local:
@@ -138,11 +152,11 @@ def reference(run: Run, args: argparse.Namespace) -> Row:
             run,
             Executor(args.submit, args.workers, args.poll_seconds),
             expand=args.expand,
-            budget=args.budget_core_hours,
+            budget=budget_options(args),
             round_id=args.round,
         )
     return label(
-        run, expand=args.expand, budget=args.budget_core_hours, round_id=args.round
+        run, expand=args.expand, budget=budget_options(args), round_id=args.round
     )
 
 
@@ -181,12 +195,27 @@ def validate_options(run: Run, args: argparse.Namespace) -> None:
         raise ValueError("Seed must be nonnegative")
     if args.submit and args.stage not in JOB_STAGES:
         raise ValueError("--submit is only valid for job stages")
-    if args.execute_local and args.stage not in {"run", "label"}:
-        raise ValueError("--execute-local requires run or label")
-    if args.expand and args.stage not in {"run", "label"}:
-        raise ValueError("--expand requires run or label")
-    if args.round and args.stage not in {"label", "explore"}:
-        raise ValueError("--round requires label or explore")
+    for given, names, stages in (
+        (args.execute_local, "--execute-local requires", ("run", "label")),
+        (args.expand, "--expand requires", ("run", "label")),
+        (args.round, "--round requires", ("label", "replace", "explore")),
+        (args.family or args.reason, "--family and --reason require", ("replace",)),
+        (args.job, "--job requires", ("check-forces",)),
+        (args.terms, "--terms requires", ("bundle",)),
+        (
+            args.plan or args.open_blind_set,
+            "--plan and --open-blind-set require",
+            ("evaluate",),
+        ),
+    ):
+        if given and args.stage not in stages:
+            raise ValueError(f"{names} {' or '.join(stages)}")
+    if args.accept_unknown_costs and args.budget_core_hours is None:
+        raise ValueError("--accept-unknown-costs requires --budget-core-hours")
+    if args.stage == "evaluate" and not (args.plan or args.dry_run):
+        raise ValueError("evaluate requires --plan")
+    if args.stage == "bundle" and not (args.terms or args.dry_run):
+        raise ValueError("bundle requires --terms")
     if not 0 <= args.round <= run.cfg.exploration.max_rounds_before_review:
         raise ValueError("Round outside configured review window")
     if args.workers < 1 or (args.submit and args.workers != 1):
@@ -198,9 +227,8 @@ def validate_options(run: Run, args: argparse.Namespace) -> None:
     budget = args.budget_core_hours
     if budget is not None and (not math.isfinite(budget) or budget <= 0):
         raise ValueError("--budget-core-hours must be finite and positive")
-    if any(
-        not re.fullmatch(NAME_PATTERN, name) for name in [args.model, *args.members]
-    ):
+    models = [args.model, args.ensemble, *args.members]
+    if not all(re.fullmatch(NAME_PATTERN, name) for name in models):
         raise ValueError("Invalid model identifier")
     if args.submit and (args.predictions or args.acquire):
         raise ValueError("--submit cannot be combined with --predictions or --acquire")
@@ -220,7 +248,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
             run,
             Executor(args.submit, args.workers, args.poll_seconds),
             expand=args.expand,
-            budget=args.budget_core_hours,
+            budget=budget_options(args),
         )
     if args.stage == "source":
         return ingest(run)
@@ -233,6 +261,12 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         "sample": partial(sample, submit=args.submit, poll=args.poll_seconds),
         "fragment": extract_fragments,
         "select": select_families,
+        "replace": partial(
+            replace, family_id=args.family, reason=args.reason, round_id=args.round
+        ),
+        "check-forces": partial(check_forces, job_id=args.job, atoms=args.atoms),
+        "observe": partial(observe, name=args.ensemble),
+        "bundle": partial(pack, model=args.model, terms_path=args.terms),
         "collect": collect,
         "validate": validate,
     }
@@ -268,9 +302,18 @@ def model_stage(run: Run, args: argparse.Namespace) -> Row:
             args.include_pair_repulsion,
             args.submit,
         )
+    if args.stage == "dynamics":
+        return dynamics(run, args.model, args.submit)
+    if args.stage == "evaluate":
+        return evaluate(run, args.plan, args.open_blind_set, args.submit)
     if args.stage == "explore":
         return explore(
-            run, args.round, args.members, acquiring=args.acquire, submit=args.submit
+            run,
+            args.round,
+            args.members,
+            acquiring=args.acquire,
+            submit=args.submit,
+            live=args.live,
         )
     raise ValueError(f"Unknown stage {args.stage}")
 

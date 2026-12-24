@@ -67,6 +67,7 @@ exploration:
   initial_timestep_fs: 0.5
   pilot_steps_per_replica: 20000
   rescore_stride_steps: 100
+  drift_steps: 2000
 criteria:
   gap_mae_kcal_mol: 0.5
   shift_mae_kcal_mol: 0.5

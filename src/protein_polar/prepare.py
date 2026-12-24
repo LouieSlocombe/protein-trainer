@@ -1,7 +1,7 @@
 """Check a prepared OpenMM topology against its explicit atom and charge map."""
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from ase.data import atomic_numbers
@@ -42,12 +42,22 @@ def electrons(elements: list[str], charge: int, spin: int) -> int:
     return int(count)
 
 
+def read_topology(path: Path) -> Any:
+    """Choose the OpenMM reader from the file extension."""
+    mmcif = path.suffix.lower() in {".cif", ".mmcif"}
+    return (PDBxFile if mmcif else PDBFile)(str(path)).topology
+
+
+def residue_id(residue: Any) -> str:
+    """Return the author chain, residue number and optional insertion code."""
+    return f"{residue.chain.id}:{residue.id}{residue.insertionCode.strip()}"
+
+
 def verify(state: State, topology: Path) -> Row:
     """Check topology order and preserve all physical bonds and source indices."""
     if checksum(topology) != state.topology_sha256:
         raise ValueError("Topology hash differs from the checked atom map")
-    reader = PDBxFile if topology.suffix.lower() in {".cif", ".mmcif"} else PDBFile
-    top = reader(str(topology)).topology
+    top = read_topology(topology)
     if len(state.groups) != top.getNumResidues():
         raise ValueError("Incomplete residue map")
     elements: list[str] = []
@@ -143,15 +153,8 @@ def prepare(run: Run) -> Row:
         state.sites = run.cfg.fragments.sites
     data = verify(state, run.inputs["topology"])
     if run.cfg.fragments.residues:
-        reader = (
-            PDBxFile
-            if run.inputs["topology"].suffix.lower() in {".cif", ".mmcif"}
-            else PDBFile
-        )
-        top = reader(str(run.inputs["topology"])).topology
-        data["residue_ids"] = [
-            f"{r.chain.id}:{r.id}{r.insertionCode.strip()}" for r in top.residues()
-        ]
+        top = read_topology(run.inputs["topology"])
+        data["residue_ids"] = [residue_id(r) for r in top.residues()]
     save(run.out / "system/state.json", data)
     return {"map_hash": data["map_hash"], "atoms": len(data["elements"])}
 

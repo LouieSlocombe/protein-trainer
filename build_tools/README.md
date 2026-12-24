@@ -37,8 +37,36 @@ Keep ORCA and the GPU software on the machines where they will run.
 The integration suite runs short OpenMM replicas, mocks the RCSB response and
 Slurm accounting, and uses a temporary stand-in executable for ORCA. The
 stand-in emits zero gradients solely to test process handling and collection.
+CI repeats the suite on every supported Python version and requires 85% coverage
+including branches.
 No downloads, Slurm allocations, GPU kernels or electronic calculations are
 needed during the tests.
+
+## Accelerator stack
+
+The training and export packages need their own environment. The versions in
+[accelerator.txt](accelerator.txt) work together. mace-torch 0.3.17 cannot be
+imported with PyTorch 2.16. For a GPU, choose the PyTorch build that matches
+the driver.
+
+```bash
+python -m pip install -e . -r build_tools/accelerator.txt
+python build_tools/check_models.py --run-dir work/model-check --device cuda --foundation polar-1-s
+```
+
+The check takes the synthetic demo labels through the production code. It
+compares the training file as read by MACE with the source records, scores F0,
+runs two epochs of each training policy, reloads every checkpoint, exports it
+and compares both implementations on neutral, charged and periodic cases. It
+also stops if MACE ignored the requested learning rate or averaging decay.
+A short trial then runs through the generated launcher, and the energy error must
+shrink with the timestep. An untrained model usually stops the trial early.
+`model-check.json` records versions, hardware, checksums, errors, timing and
+peak memory. The labels are artificial, so the model errors have no meaning.
+
+Without `--foundation` the script uses a tiny untrained model. Together with
+`--device cpu` this needs no GPU or download and takes about a minute. So far
+the check has only been run this way.
 
 ## Baskerville with ORCA 7
 

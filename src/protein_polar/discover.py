@@ -214,8 +214,12 @@ class Discovery:
         rng = np.random.default_rng([self.run.seed, frame["replica"]])
         order = rng.permutation(self.centers)
         limit = min(len(order), self.run.cfg.fragments.centers_per_frame)
-        xyz, cell = np.asarray(frame["pos"]), np.asarray(frame["cell"])
         for offset in range(limit):
             g = int(order[(frame["frame_index"] * limit + offset) % len(order)])
-            yield from self.torsions(g)
-            yield from self.contacts(g, xyz, cell)
+            yield from self.around(g, frame)
+
+    def around(self, g: int, frame: Row) -> Iterator[Row]:
+        """List the torsions and contacts of one residue."""
+        xyz, cell = np.asarray(frame["pos"]), np.asarray(frame["cell"])
+        yield from self.torsions(g)
+        yield from self.contacts(g, xyz, cell)

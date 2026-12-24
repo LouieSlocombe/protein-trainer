@@ -73,6 +73,11 @@ def _execution(cli: argparse.ArgumentParser, stage: str | None) -> None:
             type=float,
             help="Approved total core-hours for expansion or acquisition",
         )
+        group.add_argument(
+            "--accept-unknown-costs",
+            action="store_true",
+            help="Approve a forecast that omits attempts with no recorded timing",
+        )
     execution.add_argument("--submit", action="store_true", help="Submit jobs to Slurm")
     if stage in {None, "run", "sample", "label"}:
         group.add_argument(
@@ -88,6 +93,50 @@ def _execution(cli: argparse.ArgumentParser, stage: str | None) -> None:
             default=0,
             help="Acquisition round (0 selects the pilot for label)",
         )
+
+
+def _replacement(cli: argparse.ArgumentParser, stage: str | None) -> None:
+    group = cli.add_argument_group("family replacement")
+    group.add_argument("--family", default="", help="Exhausted family identifier")
+    group.add_argument("--reason", default="", help="Reason to record")
+    if stage:
+        group.add_argument(
+            "--round",
+            type=int,
+            default=0,
+            help="Round that contains the family (default 0, the pilot)",
+        )
+
+
+def _force_check(cli: argparse.ArgumentParser) -> None:
+    group = cli.add_argument_group("force check")
+    group.add_argument(
+        "--job", help="Accepted training job (default is the smallest one)"
+    )
+    group.add_argument(
+        "--atoms", type=int, default=3, help="Core atoms to displace (default 3)"
+    )
+
+
+def _observables(cli: argparse.ArgumentParser) -> None:
+    group = cli.add_argument_group("observables")
+    group.add_argument(
+        "--ensemble",
+        default="classical",
+        help="Model with finished trials (default classical for the replicas)",
+    )
+
+
+def _evaluation(cli: argparse.ArgumentParser) -> None:
+    group = cli.add_argument_group("final evaluation")
+    group.add_argument(
+        "--plan", type=Path, help="Completed copy of config/evaluation.yaml"
+    )
+    group.add_argument(
+        "--open-blind-set",
+        metavar="FROZEN_ID",
+        help="Authorize the single use of the reserved labels for this frozen plan",
+    )
 
 
 def _scans(cli: argparse.ArgumentParser, stage: str | None) -> None:
@@ -123,11 +172,16 @@ def _scans(cli: argparse.ArgumentParser, stage: str | None) -> None:
 
 def _models(cli: argparse.ArgumentParser, stage: str | None) -> None:
     group = cli.add_argument_group("models and training")
-    if stage in {None, "benchmark", "export"}:
+    if stage in {None, "benchmark", "export", "dynamics", "bundle"}:
         group.add_argument(
             "--model", default="F0", help="Model identifier (default F0)"
         )
-        group.add_argument("--checkpoint", type=Path, help="Trusted model checkpoint")
+    if stage in {None, "benchmark", "export"}:
+        group.add_argument(
+            "--checkpoint",
+            type=Path,
+            help="Trusted checkpoint (default is the training run named --model)",
+        )
         group.add_argument("--head", help="Target head for a multihead checkpoint")
     if stage in {None, "benchmark"}:
         group.add_argument(
@@ -138,6 +192,10 @@ def _models(cli: argparse.ArgumentParser, stage: str | None) -> None:
             "--include-pair-repulsion",
             action="store_true",
             help="Include pair repulsion in the export",
+        )
+    if stage in {None, "bundle"}:
+        group.add_argument(
+            "--terms", type=Path, help="Completed copy of config/release.yaml"
         )
     if stage in {None, "fit"}:
         group.add_argument(
@@ -174,15 +232,34 @@ def _models(cli: argparse.ArgumentParser, stage: str | None) -> None:
             action="store_true",
             help="Select families from completed scores",
         )
+        group.add_argument(
+            "--live", help="Add candidates from the finished trials of this model"
+        )
 
 
 def _options(cli: argparse.ArgumentParser, stage: str | None = None) -> None:
     _common(cli)
     if stage is None or stage in JOB_STAGES:
         _execution(cli, stage)
+    if stage in {None, "replace"}:
+        _replacement(cli, stage)
+    if stage in {None, "check-forces"}:
+        _force_check(cli)
+    if stage in {None, "observe"}:
+        _observables(cli)
+    if stage in {None, "evaluate"}:
+        _evaluation(cli)
     if stage in {None, "scan", "collect-scan"}:
         _scans(cli, stage)
-    if stage in {None, "benchmark", "fit", "export", "explore"}:
+    if stage in {
+        None,
+        "benchmark",
+        "fit",
+        "export",
+        "dynamics",
+        "explore",
+        "bundle",
+    }:
         _models(cli, stage)
 
 

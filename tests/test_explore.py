@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -10,13 +11,14 @@ from protein_polar.explore import acquire, explore, force_disagreement, predict,
 from protein_polar.export import (
     agreement,
     comparison_panel,
-    export,
     verified_model,
-    worker,
 )
 from protein_polar.fit import fit
-from protein_polar.label import label
-from protein_polar.storage import Run, read, rows, save_rows
+from protein_polar.label import Budget, label
+from protein_polar.pipeline import initialize
+from protein_polar.storage import Run, rows, save_rows
+
+type Exporter = Callable[[Run, str], Path]
 
 
 def test_known_disagreement_and_quotas(run: Run) -> None:
@@ -42,28 +44,7 @@ def test_known_disagreement_and_quotas(run: Run) -> None:
     assert len({r["disagreement"] for r in chosen}) == 25
 
 
-def mock_export(run: Run, name: str) -> Path:
-    directory = run.out / "models" / name
-    checkpoint = run.out / f"{name}.model"
-    checkpoint.write_text(name)
-    export(run, name, checkpoint, "target", True, False)
-    request = read(directory / "request.json")
-    assert "--head" in request["command"]
-    assert "--polar-pair-repulsion" in request["command"]
-    assert 31 not in request["panel"][-1]["source_atom_indices"]
-    with (
-        patch("protein_polar.export.subprocess.run"),
-        patch("protein_polar.export.import_module"),
-        patch("protein_polar.export.version", return_value="fixture"),
-        patch("protein_polar.export.agreement", return_value={"passed": True}),
-    ):
-        (directory / "model.tmace").write_text(name)
-        worker(directory)
-    assert verified_model(directory).name == "model.tmace"
-    return directory
-
-
-def test_export_checks(run: Run) -> None:
+def test_export_checks(run: Run, mock_export: Exporter) -> None:
     demo(run)
     panel = comparison_panel(run)
     a, b = MagicMock(), MagicMock()
@@ -87,7 +68,7 @@ def test_export_checks(run: Run) -> None:
         verified_model(path)
 
 
-def test_acquire_label_refit(run: Run) -> None:
+def test_acquire_label_refit(run: Run, mock_export: Exporter) -> None:
     demo(run)
     valid = (run.out / "data/valid.xyz").read_bytes()
     reserved = (run.out / "reserved/blind.xyz").read_bytes()
@@ -115,13 +96,20 @@ def test_acquire_label_refit(run: Run) -> None:
     save_rows(path, forces)
     assert explore(run, 1, names, acquiring=True)["labels"] == 4
     assert (directory / "calibration.json").is_file()
+    initialize(run, "label")
+    selected = run.out / "selection/round_01.jsonl"
+    original = selected.read_text()
+    selected.write_text(original.replace('"features"', '"renamed"', 1) + " ")
+    with pytest.raises(ValueError, match="Changed round_01 output"):
+        initialize(run, "label")
+    selected.write_text(original)
     with pytest.raises(ValueError, match="already acquired"):
         explore(run, 1, names, acquiring=True)
-    assert label(run, round_id=1, budget=1)["pending"] == 4
+    assert label(run, round_id=1, budget=Budget(1))["pending"] == 4
     assert fixture_batch(run, 1)["accepted"] == 24
     with pytest.raises(ValueError, match="Rebenchmark"):
         fit(run, "target", None)
-    score(run, "F0", mock_predictions(run, 0.03))
+    score(run, "F0", mock_predictions(run, 0.03), source={"kind": "synthetic"})
     assert fit(run, "target", None)["variant"] == "F1"
     assert (run.out / "data/valid.xyz").read_bytes() == valid
     assert (run.out / "reserved/blind.xyz").read_bytes() == reserved

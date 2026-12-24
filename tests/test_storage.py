@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -11,6 +12,7 @@ from protein_polar.storage import (
     rows,
     save,
     save_rows,
+    software,
 )
 
 
@@ -38,6 +40,35 @@ def test_failed_publish_removes_temporary_file(tmp_path: Path) -> None:
     with pytest.raises(IsADirectoryError), atomic_output(destination) as stream:
         stream.write(b"content")
     assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_resume_records_changed_software(run: Run) -> None:
+    run.initialize()
+    manifest = (run.out / "run.json").read_bytes()
+    run.initialize()
+    assert len(run.environments()) == 1
+    assert not (run.out / "software.jsonl").exists()
+    changed = {**software(), "source_hash": "edited"}
+    with patch("protein_polar.storage.software", return_value=changed):
+        run.initialize()
+        run.initialize()
+    assert [e["source_hash"] for e in run.environments()] == [
+        software()["source_hash"],
+        "edited",
+    ]
+    run.initialize()
+    assert len(run.environments()) == 3
+    # Simulation identities include the checksum of the original manifest.
+    assert (run.out / "run.json").read_bytes() == manifest
+
+
+def test_changed_trajectory_cache_is_rejected(pool: Run) -> None:
+    replica = 101
+    assert list(pool.frames(replica))
+    path = pool.out / f"trajectories/{replica}/frames.jsonl"
+    path.write_text(" " + path.read_text())
+    with pytest.raises(ValueError, match="Trajectory cache changed"):
+        list(pool.frames(replica))
 
 
 @pytest.mark.parametrize("invalid", ["[]", "null", "{bad}"])

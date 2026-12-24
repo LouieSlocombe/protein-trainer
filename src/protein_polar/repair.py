@@ -14,6 +14,7 @@ from openmm import Platform, app, unit
 from pdbfixer import PDBFixer
 
 from .config import Preparation
+from .prepare import residue_id
 from .storage import Row, Run, read, save, write
 
 AMINO_ACIDS = {
@@ -49,11 +50,6 @@ def seeded(seed: int) -> Iterator[None]:
         yield
     finally:
         random.setstate(previous)
-
-
-def residue_id(residue: Any) -> str:
-    """Return the author chain, residue number and optional insertion code."""
-    return f"{residue.chain.id}:{residue.id}{residue.insertionCode.strip()}"
 
 
 def write_cif(path: Path, model: Any) -> None:

@@ -12,16 +12,18 @@ concurrency:
 
 permissions: {}
 
+env:
+  OPENMM_DEFAULT_PLATFORM: CPU
+  OPENMM_CPU_THREADS: 1
+  OPENBLAS_NUM_THREADS: 1
+  OMP_NUM_THREADS: 1
+
 jobs:
   check:
-    name: All checks passed
-    runs-on: ubuntu-latest
+    name: Lint, test and build
+    # Newer images no longer include Conda.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      OPENMM_DEFAULT_PLATFORM: CPU
-      OPENMM_CPU_THREADS: 1
-      OPENBLAS_NUM_THREADS: 1
-      OMP_NUM_THREADS: 1
     permissions:
       contents: read
     steps:
@@ -47,3 +49,48 @@ jobs:
           (cd "$RUNNER_TEMP" && protein-polar run --pdb-id 1ABC --dry-run)
           python -m pip install --no-deps --no-build-isolation --force-reinstall dist/*.tar.gz
           python -m protein_polar --help
+
+  # The Conda environment above covers 3.12. Test the other advertised versions
+  # with the pip installation route.
+  python:
+    name: Python ${{ matrix.python }}
+    # Newer images no longer include Conda.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create Python environment
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          "$CONDA/bin/conda" create --yes --prefix "$RUNNER_TEMP/python" --override-channels -c conda-forge "python=$PYTHON_VERSION" "pip>=25.1"
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
+      - name: Install and test
+        run: |
+          python -m pip install --group dev -e .
+          mypy
+          pytest
+
+  result:
+    name: All checks passed
+    needs: [check, python]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

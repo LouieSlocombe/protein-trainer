@@ -5,7 +5,8 @@ for soluble proteins. Start with a local PDB or mmCIF file, an RCSB accession,
 or a mapped OpenMM topology and periodic DCDs. The workflow prepares the
 protein, generates solvated replicas, selects paired fragments and collects
 ORCA energies and forces. The development objective is to measure matched
-energy differences and physical core forces. Blind evaluation stays disabled.
+energy differences and physical core forces. The blind set stays closed until
+you authorize [one final evaluation](#final-evaluation).
 
 ## Quick start
 
@@ -39,19 +40,31 @@ Use a new run directory if the input files, settings or seed change.
 | Selected families | [Stage and collect reference calculations](#reference-calculations) |
 | Training fragments | [Preview geodesic scans](#geodesic-scans) |
 | Collected labels | [Benchmark and train](#benchmarks-and-training) |
+| Trained model | [Export, run trials and acquire](#export-and-trials) |
+| Finished trials | [Compare observables](#ensemble-observables) and [evaluate](#final-evaluation) |
+| Evaluated model | [Archive a release](#release) |
 | Existing run directory | [Resume after upgrading](#resuming-after-an-upgrade) |
 
 ## Resuming after an upgrade
 
 - Standalone commands and `run` share stage checks under `checks/`. Keep
   checked files inside the run directory. Older outputs without checks
-  cannot be verified retroactively. Each accepted reference attempt now
-  has an `accepted.json` checksum record. For older attempts the first
-  successful inspection establishes the baseline.
-- Fresh selections can differ from earlier versions. The selector uses
-  stable per-class random draws, matches controls to the final quotas and
-  measures water and ion contacts against their partners. Use a fresh run
+  cannot be verified retroactively. Each finished reference attempt now
+  has a `completed.json` checksum record. Older accepted attempts keep the
+  baseline in `accepted.json`. An attempt that changed afterwards is
+  quarantined, kept as evidence and repeated within the retry limit.
+- Changed code or dependencies are appended to `software.jsonl` when a run
+  resumes. `run.json` keeps the original environment and the development
+  report lists all of them.
+- The selection descriptor now measures φ, ψ, χ1, the named contact, water
+  orientation and the nearest other solvent. Selections made with the earlier
+  definition cannot be staged or extended. Rounds that already have a manifest
+  under `qm/` can still be finished and collected. Otherwise use a fresh run
   directory to regenerate fragments and selections together.
+- Models exported from MACE's nonlinear blocks with `apply_cutoff=True` jump in
+  energy when an atom crosses the cutoff. TurboMACE prints a warning on export.
+  The energy drift reported by `dynamics` then does not improve with the timestep.
+- Preflight manifests from earlier versions keep their original families.
 - Regenerate old inference launchers with `protein-polar benchmark`. Each
   launcher now identifies a specific request. Keep local checkpoint files
   accessible for verification. A new request under an existing model name
@@ -137,6 +150,9 @@ A failed stage leaves its inputs and diagnostics available for inspection.
   `shortfall: redistribute` fills shortages within the same replica. Set
   `shortfall: error` for strict quotas. Insufficient total candidates still
   stop the run. Oversized complete fragments retain a separate job queue.
+  `fragments/decorrelation.json` estimates the effective number of independent
+  frames per replica from the backbone torsions. Values far below the number
+  of selected families mean that the families repeat the same information.
 
 ## Prepared input contract
 
@@ -180,7 +196,10 @@ an analytical harmonic gradient. These labels, predictions and timings are
 artificial. The demo never launches ORCA, MACE training, GPU jobs or Slurm.
 
 After selection, `protein-polar label` stages inputs for up to three training
-families and writes local and Slurm launchers under `workflow/`. The default
+families and writes local and Slurm launchers under `workflow/`. The families
+cover different fragment classes first and then the range of fragment sizes.
+`qm/preflight.json` lists the classes that are not covered and the pilot jobs
+whose costs would be extrapolated. The default
 reference uses ORCA 6. For ORCA 7, set `orca_major: 7` under `reference` in
 your YAML before starting a new run. This changes the protocol and job IDs.
 Collection rejects logs from a different major version. See the
@@ -213,37 +232,81 @@ Repeat the same command after interruption. The controller checks submission
 receipts and finished array tasks before launching more work. If a submission
 has no confirmed job ID, reconcile `workflow/*/submitting.json` with the queue
 before resuming. Review `qm/progress.json`, the raw attempts, `qm/quarantine.jsonl`
-and `qm/cost.json`. Incomplete attempts with no timing are flagged and their
-cost is unknown. An interrupted or truncated job can retry within the configured
+and `qm/cost.json`. An interrupted or truncated job can retry within the configured
 limit. A protocol mismatch, failed SCF or stale coordinates require investigation.
 Use `protein-polar collect` to recheck archived results without launching work.
+
+Each attempt records its host and Slurm task in `started.json`. A controller on
+another host asks the scheduler whether that task has ended before it repeats
+the calculation. If it cannot tell, it stops and names the file to delete once
+you have confirmed that the worker is gone.
 
 Only complete families enter `data/train.xyz` and `data/valid.xyz`. The pilot
 includes the first 12 accepted jobs. Explicit expansion stages the other 228
 under the default configuration. The 48 blind labels and their manifest stay
-under `reserved/`. No blind scoring command is provided. The cost forecast
+under `reserved/`. Only the final evaluation reads them. The cost forecast
 uses means per 50 atoms and the overall mean for unmeasured bins. Review
 those extrapolations before expansion. Staging rechecks the preflight against
-the archived attempts. For acquisition rounds, the budget includes measured
-spending on the round, including failures, plus the forecast for remaining
-jobs. Unknown timings can leave costs understated. The budget check cannot
-enforce a scheduler spending cap.
+the archived attempts. If a preflight result was damaged after expansion, run
+`label` without `--expand` to repair only the preflight.
 
-### Opt-in real ORCA check
+The pilot and each acquisition round have separate totals under `rounds` in
+`qm/cost.json`. They include failures and retries plus the forecast for the
+remaining jobs. Slurm tasks are charged for their allocated CPUs and elapsed
+time once `sacct` reports them. Attempts without any timing have an unknown
+cost, which blocks expansion and acquisition. After reviewing the scheduler
+records, add `--accept-unknown-costs` to approve the understated forecast.
+The budget check cannot enforce a scheduler spending cap.
 
-On a licensed installation, stage `protein-polar label` and inspect a small
-training family. To run just one calculation, set `JOB` to its absolute
-`qm/<job_id>` directory and run `python -m protein_polar.workflow "$JOB" 0`.
-Use `protein-polar collect` to inspect its parsed record. Check the actual
-ORCA version, echoed method, basis, nonlocal correlation, convergence, charge,
-spin and atom order on that build. Review net force and torque. Keep control
-calculations outside the run archive. In two independent scratch directories,
-copy the archived inputs and perturb one core Cartesian coordinate by
-`+0.001` and `-0.001` Å. Run `"$ORCA_EXE" orca.inp` separately in each.
-Compare `-(E_plus - E_minus) * 27.211386245981 / 0.002` (energies in hartree)
-with the matching `REF_forces` component in eV/Å. Repeat for multiple atoms
-and halve the displacement to check sensitivity. Resolve discrepancies before
-continuing with the preflight.
+### Replace an exhausted family
+
+One family that cannot be completed keeps the whole development set incomplete.
+Take its `family_id` from `qm/quarantine.jsonl` and inspect the raw attempts
+first. Then run
+
+```bash
+protein-polar replace --family "$FAMILY_ID" --reason "SCF failed twice"
+protein-polar label --execute-local
+```
+
+The substitute is the unused candidate of the same replica and class that lies
+farthest from the families that remain. This keeps the split, the quotas and
+the number of labels. Continue with `label --expand` and the approved budget if
+the pilot was already expanded. Use `--round` for an acquisition round. The
+decision is recorded in `selection/replacements.jsonl`. The retired attempts
+stay in the archive, the costs and the replay exclusions but leave the datasets.
+Failed cases are often unusual, so the report states how many were replaced.
+
+### Check the reference
+
+Collection compares the two shells of every development family in
+`qm/boundary.json`. A family is sensitive if its reference gap, shift or core
+forces change between the shells by more than a development target. Test a third
+shell or an embedded reference for such cases. More labels of the same kind
+cannot fix them.
+
+After collecting the preflight, compare the ORCA forces with energy differences.
+
+```bash
+protein-polar check-forces
+# Run the printed local or Slurm launcher, then compare the results.
+protein-polar check-forces
+```
+
+This takes the smallest accepted training job. It displaces three core atoms of
+different elements by 0.001 and 0.0005 Å in both directions and adds one rotated
+and translated copy, which makes 13 gradients. Use `--job` and `--atoms` to
+choose others. The calculations stay under `force-check/`, outside the pilot
+budget and the datasets. The check passes if every difference is within a tenth
+of the core force target. The development report names failed checks and says if
+none was made.
+
+On a licensed installation, first run a single calculation. Set `JOB` to the
+absolute `qm/<job_id>` directory of a small training family and run
+`python -m protein_polar.workflow "$JOB" 0`. Use `protein-polar collect` to
+inspect its parsed record. Check the actual ORCA version, echoed method, basis,
+nonlocal correlation, convergence, charge, spin and atom order on that build.
+Review net force and torque before continuing with the preflight.
 
 ## Geodesic scans
 
@@ -314,14 +377,16 @@ to image zero for each path. Missing energies stay blank. `results.jsonl`
 also includes forces and provenance. Inspect `qm/quarantine.jsonl` for failed
 attempts. Rerun the same scan command to stage remaining jobs. The worker
 lock protects active calculations and interrupted attempts count against
-the retry limit. Check the scheduler for manually queued arrays before
-resubmitting. The original pilot labels and blind set stay separate.
+the retry limit. The `jobs` counts printed by `collect-scan` separate accepted,
+pending and quarantined calculations. Check the scheduler for manually queued
+arrays before resubmitting. The original pilot labels and blind set stay separate.
 
 ## Benchmarks and training
 
 Use a separate Conda environment with this package, compatible PyTorch,
 mace-torch, graph-electrostatics and TurboMACE on the workers. Pin the builds
-you actually validate. The CPU environment has no training stack.
+you actually validate, starting from [these versions](build_tools/README.md#accelerator-stack).
+The CPU environment has no training stack.
 `benchmark`, `fit` and `export` write launchers by default. Review the commands
 and run the local script or use `--submit` explicitly.
 
@@ -333,8 +398,15 @@ protein-polar fit --policy target --smoke --confirm-e0s
 protein-polar fit --policy target --committee --confirm-e0s
 protein-polar fit --policy mixed --replay inputs/replay.xyz --confirm-e0s
 protein-polar fit --policy multihead --replay inputs/replay.xyz --confirm-e0s
-protein-polar benchmark --model F1 --checkpoint /path/to/trusted.model
+# Use the name of a finished training run, as listed by fit.
+protein-polar benchmark --model "$NAME"
 ```
+
+A name from `fit` needs no `--checkpoint` or `--head`. The stage first compares the
+settings and files that MACE logged with the staged ones. It refuses unfinished
+runs, changed learning rates and nonfinite errors. `runs/<name>/trained.json`
+records the selected epoch and warns if the foundation had lower validation
+errors. Pass `--checkpoint` for weights trained elsewhere.
 
 Only use `--confirm-e0s` after checking the atomic reference energies against
 the foundation checkpoint. The smoke run uses two epochs. Inspect the actual
@@ -344,30 +416,34 @@ families. The validation file is fixed. Replay extended XYZ requires the same
 unreferenced label convention, `REF_energy`, `REF_forces`, `charge`, `spin`,
 `protocol_id`, independent `sample_id`, `frame_id`, `family_id` and
 `split=replay`. Check independent provenance manually in addition to the
-automatic identity and geometry checks. Replay checks include unselected
-validation and blind candidates from the fragment index. Training manifests
-record the replay sample, frame and family identifiers.
+automatic identity and geometry checks. Replay checks cover every validation
+and blind frame and all their candidates, selected or not. Geometries match in
+any orientation or atom order within `fragments.duplicate_rmsd_A`. Training
+manifests record the replay sample, frame and family identifiers. MACE always
+trains multihead fits with its universal Huber loss, so compare their loss
+values only with each other.
 
 Alternatively pass `benchmark --model NAME --predictions FILE.jsonl` to
 import exactly one row per development sample with `sample_id`,
 `geometry_hash`, `energy_eV` and ordered `forces_eV_A`. This input mode
-immediately computes the metrics. Gap and shift errors are in kcal/mol.
+immediately computes the metrics. `source` in `metrics.json` identifies the
+model weights or the imported file. The first worker for a named foundation
+pins the checksum of the downloaded weights, and later workers refuse others.
+Superseded results stay under `runs/<model>/results/`. Gap and shift errors
+are in kcal/mol.
 Core, cap and shell force change errors are in eV/Å.
 
-## Export and acquisition
+## Export and trials
 
 ```bash
-protein-polar export --model member11 --checkpoint /path/to/member11.model
-# Run the generated worker for each member and review its agreement.json.
-protein-polar explore --round 1 --members member11 member23 member37 member53
-# Run the generated scoring array, one independent model per task.
-protein-polar explore --round 1 --members member11 member23 member37 member53 --acquire
-protein-polar label --round 1 --budget-core-hours "$ROUND_CEILING"
-# Run the resulting ORCA batch before collection.
-protein-polar collect
+# Repeat for each committee member with the names from fit.
+protein-polar export --model "$NAME"
+# Run the generated worker and review models/$NAME/agreement.json.
+protein-polar dynamics --model "$NAME"
+# Run the generated launcher, one independent start per training replica.
 ```
 
-Use `--head` for a multihead export. Only specify `--include-pair-repulsion`
+Use `--head` for a multihead checkpoint from elsewhere. Only specify `--include-pair-repulsion`
 if the checkpoint used that convention. The export worker uses FP64 and exact
 radial evaluation. Initial numerical limits are 0.0001 eV for matched gaps
 and periodic energy, 0.0001 eV/Å for maximum force component error and
@@ -375,14 +451,68 @@ and periodic energy, 0.0001 eV/Å for maximum force component error and
 The periodic comparison uses the first full training frame. Plan GPU memory
 accordingly. `POLAR_DEVICE` overrides the accelerator default.
 
-Acquisition uses unused training candidates from the supplied DCDs. It does
-not run MD. Per-member files retain frame IDs, hashes and ordered forces.
-Inspect validation calibration in `rounds/round_01/calibration.json` before
-labelling. Four labels travel together. The default 25 families alternate
-13/7/5 and 12/8/5 for disagreement, diversity and random controls. Rerun
-F0 and refit on cumulative data after each round. The configured round
-limit forces a review. Generating new trajectories requires a separate
-sampling campaign and a new immutable run directory.
+`dynamics` moves only physical atoms with their physical masses, one potential
+and no constraints. Each trial starts from the last classical frame of a
+training replica. It runs Langevin dynamics at constant volume with
+`initial_timestep_fs`, `pilot_steps_per_replica` and `rescore_stride_steps` from
+the `exploration` settings. Increase the number of steps in a new run once short
+trials are stable. An interrupted trial continues from its last saved frame.
+
+A trial stops on nonfinite predictions, a bond outside 0.6 to 1.5 times its
+initial length, unbonded atoms closer than 1 Å or three times the target
+temperature. `dynamics/<model>/<replica>/result.json` gives the reason, the atoms
+and the time per step. The structures before the failure are kept in
+`precursors.jsonl`. Finished trials also compare the energy drift without a
+thermostat at the full and the halved timestep.
+
+## Acquisition
+
+```bash
+members=(member11 member23 member37 member53)
+protein-polar explore --round 1 --members "${members[@]}" --live member11
+# Run the generated scoring array, one independent model per task.
+protein-polar explore --round 1 --members "${members[@]}" --acquire
+protein-polar label --round 1 --budget-core-hours "$ROUND_CEILING"
+# Run the resulting ORCA batch before collection.
+protein-polar collect
+```
+
+Acquisition uses unused training candidates from the classical replicas. With
+`--live` it adds fragments from the finished trials of one model. Candidates that
+repeat a labelled or held-out geometry are rejected in `live_rejected.jsonl`. One
+family from each unstable trial is always selected, centred on the atoms that
+failed. Per-member files retain frame IDs, hashes and ordered forces.
+
+Inspect `rounds/round_01/calibration.json` before labelling. It compares the
+disagreement of the committee with its errors on validation labels. Look at
+`confidently_wrong`, which lists atoms with large errors and low disagreement. A
+`member_error_overlap` near one means that the members make the same mistakes and
+their disagreement says little.
+
+Four labels travel together. The default 25 families alternate 13/7/5 and 12/8/5
+for disagreement, diversity and random controls. Unstable trials count towards
+disagreement. Rerun F0 and refit on cumulative data after each round. The
+configured round limit forces a review.
+
+## Ensemble observables
+
+```bash
+protein-polar observe
+protein-polar observe --ensemble F0
+protein-polar observe --ensemble "$NAME"
+```
+
+The first command describes the classical training and validation replicas. The
+others describe finished trials and skip their first quarter. The reports under
+`observables/` cover density, native contacts, helical and extended backbone
+fractions, waters near polar protein atoms, χ1 populations, Cα fluctuations and
+the oxygen distribution of water. Trials have a fixed volume, so their density
+says nothing about the model. The water distribution is normalized by the whole
+box and does not approach one near a protein.
+
+Intervals treat replicas as independent. A mean needs at least three replicas
+with ten decorrelated frames each. Otherwise it is marked inconclusive. A side
+chain that never changes state is also inconclusive.
 
 ## Development review
 
@@ -391,11 +521,57 @@ The report at `work/pilot/reports/decision.md` summarizes validation errors.
 `reports/metrics.json` includes per-class statistics and paired 95% bootstrap
 intervals from 2,000 resamples of source frames. Families from the same frame
 stay together. One frame gives no interval, and adjacent frames can remain
-correlated. Stale results are excluded until rebenchmarked. No stage chooses
-a model for deployment or evaluates blind data.
+correlated. Stale results are excluded until rebenchmarked. The report also shows
+the reference checks, unstable trials and ensemble observables. It never chooses
+a model or reads blind data.
 
 The default pilot aims for gap and shift MAE below 0.5 kcal/mol and core
 force component MAE below 0.05 eV/Å. Edit these values before creating a run.
-The development configuration has a project-wide 85% coverage threshold
-including branches. See [the follow-up checklist](FOLLOW_UP.md) for
-hardware validation and work deliberately left outside the CPU example.
+See [the follow-up checklist](FOLLOW_UP.md) for steps that need the target system.
+
+## Final evaluation
+
+The blind set can test one candidate once. First finish the development stages
+for F0 and the candidate, including `check-forces`, `dynamics` and `observe`. Then
+copy [the plan template](config/evaluation.yaml) and fill in every entry. These are
+scientific decisions, such as the independent reference populations, the
+tolerances and the fragment classes that must not deteriorate.
+
+```bash
+protein-polar evaluate --plan inputs/evaluation.yaml
+# This prints a frozen_id. Reserved labels are still closed.
+protein-polar evaluate --plan inputs/evaluation.yaml --open-blind-set "$FROZEN_ID"
+# Run the generated launcher, then finish with
+protein-polar evaluate --plan inputs/evaluation.yaml
+```
+
+Freezing binds the plan, data, code, weights, exports and observables. After the
+blind set is opened, any change to them is refused. Finish with the same installed
+version. `evaluation/report.md` states one of four decisions with its reasons.
+
+| Decision | When |
+| --- | --- |
+| `resolve_reference_or_sampling_issue` | The reference or sampling cannot settle the comparison |
+| `deploy_refined` | The candidate meets every tolerance and improves the observable beyond its uncertainty |
+| `retain_foundation` | F0 meets every tolerance and the candidate shows no clear benefit |
+| `collect_targeted_data` | Neither model meets the tolerances, or the candidate is unstable |
+
+An opened blind set cannot test another model. If its result guides further
+training, collect a new one. Each pilot replica holds only a few independent
+frames, so add blind replicas for quantitative conclusions.
+
+## Release
+
+Copy [the release terms](config/release.yaml) and fill in the licenses, the
+limitations and whether weights may be passed on. Then archive one model.
+
+```bash
+protein-polar bundle --model "$NAME" --terms inputs/release.yaml
+```
+
+This verifies every stage receipt and writes `release/<model>.tar.gz` with the
+settings, development labels, splits, software versions, reports, costs and
+commands to repeat the study. Reserved labels, trajectories and raw ORCA output
+stay behind and are listed. The recipient can check the unpacked archive with
+`python -m protein_polar.bundle FOLDER`. Before sharing, review the files listed
+under `contain_local_paths`, which can reveal user or machine names.

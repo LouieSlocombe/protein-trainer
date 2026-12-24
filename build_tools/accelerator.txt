@@ -1,0 +1,7 @@
+# Versions checked together by build_tools/check_models.py, so far only on a CPU.
+# PyTorch 2.16 removes interfaces that mace-torch 0.3.17 imports.
+torch==2.10.0
+mace-torch[polar]==0.3.17
+graph-longrange==0.4.4
+e3nn==0.4.4
+turbomace==0.1.1

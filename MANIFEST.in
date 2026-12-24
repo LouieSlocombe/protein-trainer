@@ -1,6 +1,8 @@
 include MACE_POLAR_Protein_Fine_Tuning_Plan.md
 include build_tools/environment.yml
 include build_tools/README.md
+include build_tools/accelerator.txt
+include build_tools/check_models.py
 recursive-include config *.yaml
 recursive-include tests *.py *.yaml *.pdb *.dcd
 include FOLLOW_UP.md

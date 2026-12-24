@@ -9,7 +9,7 @@ from pathlib import Path
 from ase import Atoms
 
 from .benchmark import development, inference_request, score
-from .storage import Row, Run, digest, save
+from .storage import Row, Run, checksum, digest, read, save
 
 
 def atoms_for(job: Row) -> Atoms:
@@ -27,18 +27,30 @@ def atoms_for(job: Row) -> Atoms:
     )
 
 
-def infer(out: Path, model: str, request_hash: str | None = None) -> None:
-    """Score a trusted local checkpoint or named foundation with mace-torch."""
-    run = Run.from_manifest(out)
-    jobs = development(run)
-    dest = out / "runs" / model
-    req = inference_request(dest, digest(jobs), request_hash)
-    device = os.getenv("POLAR_DEVICE", "cuda")
+def resolve_weights(dest: Path, request: Row, key: str) -> Row:
+    """Pin a named foundation to the weights found by its first worker."""
+    if request["sha256"]:
+        return {"path": request["checkpoint"], "sha256": request["sha256"]}
+    foundations = import_module("mace.calculators.foundations_models")
+    path = Path(foundations.download_mace_polar_checkpoint(request["checkpoint"]))
+    weights = {"path": str(path.resolve()), "sha256": checksum(path)}
+    pinned = dest / "requests" / f"{key}.weights.json"
+    if not pinned.exists():
+        save(pinned, weights)
+    elif read(pinned)["sha256"] != weights["sha256"]:
+        raise ValueError(
+            f"Foundation weights for {request['checkpoint']} differ from {pinned}"
+        )
+    return weights
+
+
+def predict(weights: str, head: str | None, jobs: list[Row]) -> list[Row]:
+    """Evaluate finite clusters in double precision with mace-torch."""
     calc = import_module("mace.calculators").mace_polar(
-        model=req["checkpoint"],
-        device=device,
+        model=weights,
+        device=os.getenv("POLAR_DEVICE", "cuda"),
         default_dtype="float64",
-        **({"head": req["head"]} if req["head"] else {}),
+        **({"head": head} if head else {}),
     )
     predictions = []
     for job in jobs:
@@ -52,10 +64,27 @@ def infer(out: Path, model: str, request_hash: str | None = None) -> None:
                 "forces_eV_A": atoms.get_forces().tolist(),
             }
         )
-    score(run, model, predictions, request_hash=digest(req))
+    return predictions
+
+
+def infer(out: Path, model: str, request_hash: str | None = None) -> None:
+    """Score a trusted local checkpoint or named foundation with mace-torch."""
+    run = Run.from_manifest(out)
+    jobs = development(run)
+    dest = out / "runs" / model
+    req = inference_request(dest, digest(jobs), request_hash)
+    key = digest(req)
+    weights = resolve_weights(dest, req, key)
+    predictions = predict(weights["path"], req["head"], jobs)
+    source = {"kind": "inference", "weights_sha256": weights["sha256"]}
+    score(run, model, predictions, source=source, request_hash=key)
     save(
         dest / "software.json",
-        {"device": device, "mace": version("mace-torch"), "torch": version("torch")},
+        {
+            "device": os.getenv("POLAR_DEVICE", "cuda"),
+            "mace": version("mace-torch"),
+            "torch": version("torch"),
+        },
     )
 
 

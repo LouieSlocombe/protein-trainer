@@ -8,6 +8,7 @@ import platform
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import mkstemp
@@ -103,6 +104,33 @@ def rows(path: Path) -> Iterator[Row]:
 def read(path: Path) -> Row:
     """Read one JSON object."""
     return _object(path.read_text(encoding="utf-8"), path)
+
+
+PACKAGES = (
+    "protein-polar",
+    "numpy",
+    "scipy",
+    "ase",
+    "openmm",
+    "gemmi",
+    "pdbfixer",
+    "mdtraj",
+    "pyyaml",
+    "pydantic",
+    "reactiontools",
+)
+
+
+def software() -> Row:
+    """Describe the code and dependencies of the current process."""
+    return {
+        "python": platform.python_version(),
+        "revision": os.getenv("PROTEIN_POLAR_REVISION"),
+        "source_hash": digest(
+            {p.name: checksum(p) for p in Path(__file__).parent.glob("*.py")}
+        ),
+        "versions": {name: version(name) for name in PACKAGES},
+    }
 
 
 class _RunIdentity(Schema):
@@ -224,6 +252,7 @@ class Run:
                 or identity.seed != self.seed
             ):
                 raise ValueError("Run inputs changed. Choose a new --run-dir")
+            self._record_software()
             return
         settings = self.cfg.model_dump(by_alias=True)
         identity = _RunIdentity(
@@ -234,28 +263,36 @@ class Run:
             {
                 "identity": identity.model_dump(),
                 "configuration": settings,
-                "python": platform.python_version(),
-                "revision": os.getenv("PROTEIN_POLAR_REVISION"),
-                "source_hash": digest(
-                    {p.name: checksum(p) for p in Path(__file__).parent.glob("*.py")}
-                ),
-                "versions": {
-                    p: version(p)
-                    for p in (
-                        "protein-polar",
-                        "numpy",
-                        "scipy",
-                        "ase",
-                        "openmm",
-                        "gemmi",
-                        "pdbfixer",
-                        "mdtraj",
-                        "pyyaml",
-                        "pydantic",
-                    )
-                },
+                **software(),
             },
         )
+
+    def environments(self) -> list[Row]:
+        """List the original software and every change recorded on a later resume."""
+        path = self.out / "software.jsonl"
+        original = read(self.out / "run.json")
+        keys = ("python", "revision", "source_hash", "versions")
+        return [
+            {key: original.get(key) for key in keys},
+            *(rows(path) if path.exists() else ()),
+        ]
+
+    def _record_software(self) -> None:
+        """Append a changed environment. Simulation keys depend on run.json itself."""
+        current = software()
+        history = self.environments()
+        latest = {key: history[-1].get(key) for key in current}
+        if latest != current:
+            entry = {**current, "resumed": datetime.now(UTC).isoformat()}
+            save_rows(self.out / "software.jsonl", [*history[1:], entry])
+
+    def frames(self, replica: int) -> Iterator[Row]:
+        """Stream the imported frames of a replica after checking the cache."""
+        directory = self.out / f"trajectories/{replica}"
+        path = directory / "frames.jsonl"
+        if checksum(path) != read(directory / "complete.json")["sha256"]:
+            raise ValueError("Trajectory cache changed. Run sample again")
+        yield from rows(path)
 
 
 @contextmanager

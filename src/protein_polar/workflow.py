@@ -5,10 +5,26 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
+from socket import gethostname
 from tempfile import TemporaryDirectory, gettempdir
 from time import monotonic, sleep
 
+from .archive import seal
 from .storage import Row, Run, digest, exclusive, read, save, write
+
+# Accounting records can trail the queue by a few polls after an array finishes.
+ACCOUNTING_POLLS = 3
+TERMINAL = {
+    "COMPLETED",
+    "FAILED",
+    "CANCELLED",
+    "NODE_FAIL",
+    "OUT_OF_MEMORY",
+    "PREEMPTED",
+    "TIMEOUT",
+    "BOOT_FAIL",
+    "DEADLINE",
+}
 
 
 def batch_path(run: Run, name: str, commands: list[list[str]]) -> Path:
@@ -93,6 +109,21 @@ def scheduler(command: list[str]) -> str:
     return str(result.stdout).strip()
 
 
+def accounting(job_id: str) -> tuple[dict[str, str], dict[str, Row]]:
+    """Read task states, plus the allocation billed to each task where recorded."""
+    fields = "--format=JobID,State,AllocCPUS,ElapsedRaw"
+    states: dict[str, str] = {}
+    usage: dict[str, Row] = {}
+    lines = scheduler(["sacct", "-n", "-P", "-X", "-j", job_id, fields]).splitlines()
+    for line in lines:
+        task, status, *billed = line.split("|")
+        # A cancelled task also names the user, as in "CANCELLED by 1000".
+        states[task] = status.split()[0].rstrip("+")
+        if len(billed) == 2 and all(value.isdigit() for value in billed):
+            usage[task] = {"cores": int(billed[0]), "elapsed_s": int(billed[1])}
+    return states, usage
+
+
 def wait_for_array(folder: Path, poll: float) -> Row:
     """Reconcile a saved job ID, including array elements after controller restart."""
     done = folder / "finished.json"
@@ -104,29 +135,16 @@ def wait_for_array(folder: Path, poll: float) -> Row:
         raise ValueError("Invalid Slurm ID or polling interval")
     while scheduler(["squeue", "-h", "-j", number, "-o", "%T"]):
         sleep(poll)
-    lines = scheduler(["sacct", "-n", "-P", "-X", "-j", number, "--format=JobID,State"])
-    states = {}
-    for line in lines.splitlines():
-        task, status, *_ = line.split("|")
-        if task.startswith(number + "_"):
-            states[task] = status.split()[0].rstrip("+")
     expected = {f"{number}_{i}" for i in range(job["tasks"])}
-    terminal = {
-        "COMPLETED",
-        "FAILED",
-        "CANCELLED",
-        "NODE_FAIL",
-        "OUT_OF_MEMORY",
-        "PREEMPTED",
-        "TIMEOUT",
-        "BOOT_FAIL",
-        "DEADLINE",
-    }
-    if states.keys() != expected or not set(states.values()) <= terminal:
-        raise ValueError(f"Unconfirmed Slurm accounting for {number}. Resume later")
-    result = {**job, "states": states}
-    save(done, result)
-    return result
+    for remaining in reversed(range(ACCOUNTING_POLLS)):
+        states, usage = accounting(number)
+        if states.keys() == expected and set(states.values()) <= TERMINAL:
+            result = {**job, "states": states, "usage": usage}
+            save(done, result)
+            return result
+        if remaining:
+            sleep(poll)
+    raise ValueError(f"Unconfirmed Slurm accounting for {number}. Resume later")
 
 
 def orca_ranks() -> int | None:
@@ -180,6 +198,17 @@ def resources(workers: int = 1) -> tuple[Path, int, int, Path]:
     return exe, cores, memory, scratch
 
 
+def worker_identity() -> Row:
+    """Say where an attempt runs so that a later controller can look for it."""
+    job = os.getenv("SLURM_ARRAY_JOB_ID")
+    task = f"{job}_{os.getenv('SLURM_ARRAY_TASK_ID')}" if job else None
+    return {
+        "host": gethostname(),
+        "pid": os.getpid(),
+        "slurm_task": task or os.getenv("SLURM_JOB_ID"),
+    }
+
+
 def run_orca(job_dir: Path, attempt: int) -> None:
     """Hold the worker lock in both the launcher and its direct child."""
     with exclusive(job_dir / "worker.lock") as lock:
@@ -191,6 +220,7 @@ def launch(job_dir: Path, attempt: int, lock: int) -> None:
     exe, cores, memory, scratch = resources()
     directory = job_dir / f"attempt_{attempt:02d}"
     directory.mkdir()
+    save(directory / "started.json", worker_identity())
     header = f"%maxcore {memory}\n"
     if cores > 1:
         header += f"%pal nprocs {cores} end\n"
@@ -223,6 +253,7 @@ def launch(job_dir: Path, attempt: int, lock: int) -> None:
                     "cores": cores,
                 },
             )
+            seal(directory)
         if code:
             raise ValueError(f"ORCA exited with {code}. See {directory}")
 

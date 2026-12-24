@@ -3,13 +3,45 @@
 from collections.abc import Iterator
 
 import numpy as np
-from ase.geometry import get_dihedrals
-from scipy.spatial.distance import pdist
+from scipy.spatial.distance import cdist, pdist
 
+from .decorrelation import backbone, decorrelation, encode
 from .discover import Discovery
-from .geometry import Array, cap, geometry_hash, image, links, rotate, shell
+from .geometry import (
+    Array,
+    cap,
+    dihedrals,
+    geometry_hash,
+    image,
+    links,
+    rotate,
+    shell,
+    torsions,
+    unit,
+)
 from .prepare import electrons, prepared
-from .storage import Row, Run, checksum, digest, read, rows, save, save_rows
+from .storage import Row, Run, digest, read, save, save_rows
+
+# Change the version whenever a component changes its meaning, so that existing
+# selections are not mixed with candidates described differently.
+DESCRIPTOR_VERSION = 2
+DESCRIPTOR = (
+    "phi_cos",
+    "phi_sin",
+    "psi_cos",
+    "psi_sin",
+    "chi1_cos",
+    "chi1_sin",
+    "contact",
+    "contact_distance",
+    "water_dipole",
+    "water_normal",
+    "solvent",
+    "solvent_distance",
+    "solvent_atoms",
+    "charge",
+    "atoms",
+)
 
 
 def check_bonds(state: Row, selected: set[int], xyz: Array, moved: Array) -> None:
@@ -99,36 +131,67 @@ def cluster(state: Row, site: Row, xyz: Array, selected: set[int]) -> Row:
     }
 
 
-def descriptor(xyz: Array, site: Row, large: Row) -> list[float]:
-    """Represent local orientation, contacts, hydration and charge."""
+def descriptor(state: Row, xyz: Array, site: Row, large: Row) -> list[float]:
+    """Represent local torsions, the named contact, hydration and charge.
+
+    Torsions are cosine and sine pairs, and both are zero if one is undefined.
+    Every site uses the same vector, so flags separate absent contacts and
+    solvent from measured distances.
+    """
     core = site["core"]
-    angle = 0.0
-    if len(core) >= 4:
-        v = np.diff(xyz[core[:4]], axis=0)
-        angle = float(np.radians(get_dihedrals(v[0:1], v[1:2], v[2:3])[0]))
-    solvent = large["solvent_indices"]
-    if site["name"].startswith(("ion-", "water-")) and len(core) >= 2:
-        # The solvent partner is itself in the core. Measure the named pair
-        # instead of matching a solvent atom to itself or its bonded neighbour.
-        distance = float(np.linalg.norm(xyz[core[0]] - xyz[core[1]]))
-    else:
-        distance = min(
-            (
-                float(np.linalg.norm(np.array(large["pos"][i]) - xyz[j]))
-                for i in solvent
-                for j in core
-                if large["source_atom_indices"][i] != j
-            ),
-            default=0.0,
+    owner = {i: group for group in state["groups"] for i in group["atoms"].values()}
+    values = dict.fromkeys(DESCRIPTOR, 0.0)
+    centre = owner[core[0]]["atoms"]
+    for name, quartet in torsions(centre, state["bonds"], state["elements"]).items():
+        encoded = dihedrals(np.diff(xyz[quartet], axis=0)[None])[0]
+        values[f"{name}_cos"], values[f"{name}_sin"] = encoded
+
+    partner = next(
+        (i for i in core[1:] if len(core) == 2 or i not in centre.values()), None
+    )
+    if partner is not None:
+        contact = xyz[core[0]] - xyz[partner]
+        values["contact"] = 1.0
+        values["contact_distance"] = np.linalg.norm(contact)
+        if owner[partner]["kind"] == "water":
+            values["water_dipole"], values["water_normal"] = _orientation(
+                state, xyz, owner[partner], contact
+            )
+
+    solvent = [large["source_atom_indices"][i] for i in large["solvent_indices"]]
+    values["solvent_atoms"] = len(solvent)
+    others = [i for i in solvent if i not in core]
+    if others:
+        values["solvent"] = 1.0
+        values["solvent_distance"] = cdist(xyz[others], xyz[core]).min()
+    values["charge"] = large["charge"]
+    values["atoms"] = len(large["species"])
+    return [float(value) for value in values.values()]
+
+
+def _orientation(
+    state: Row, xyz: Array, water: Row, contact: Array
+) -> tuple[float, float]:
+    """Project the contact direction onto the water dipole and plane normal.
+
+    Both projections are unchanged if the two hydrogens swap labels.
+    """
+    atoms = [i for i in water["atoms"].values() if state["elements"][i] != "X"]
+    oxygen, first, second = sorted(atoms, key=lambda i: state["elements"][i] == "H")
+    left, right = xyz[first] - xyz[oxygen], xyz[second] - xyz[oxygen]
+    direction = unit(contact)
+    return (
+        float(direction @ unit(left + right)),
+        float(abs(direction @ unit(np.cross(left, right)))),
+    )
+
+
+def check_descriptors(records: list[Row]) -> None:
+    """Refuse candidates ranked with another definition of the descriptor."""
+    if any(r.get("descriptor_version") != DESCRIPTOR_VERSION for r in records):
+        raise ValueError(
+            "Fragment descriptors come from another version. Choose a new --run-dir"
         )
-    return [
-        float(np.cos(angle)),
-        float(np.sin(angle)),
-        distance,
-        len(solvent),
-        large["charge"],
-        len(large["species"]),
-    ]
 
 
 def family(run: Run, state: Row, frame: Row, site: Row) -> Row:
@@ -173,21 +236,21 @@ def family(run: Run, state: Row, frame: Row, site: Row) -> Row:
         **({"source_core": site["core"]} if not state["sites"] else {}),
         "family_id": family_id,
         "fragment_class": site["category"],
-        "descriptor": descriptor(xyz, site, samples[2]),
+        "descriptor_version": DESCRIPTOR_VERSION,
+        "descriptor": descriptor(state, xyz, site, samples[2]),
         "samples": samples,
     }
 
 
 def candidates(
-    run: Run, state: Row, replica: int, rejected: list[Row]
+    run: Run, state: Row, replica: int, rejected: list[Row], correlation: Row
 ) -> Iterator[Row]:
     """Write coordinate payloads separately from the small candidate index."""
-    directory = run.out / f"trajectories/{replica}"
-    path = directory / "frames.jsonl"
-    if checksum(path) != read(directory / "complete.json")["sha256"]:
-        raise ValueError("Trajectory cache changed. Run sample again")
     auto = Discovery(run, state) if not state["sites"] else None
-    for frame in rows(path):
+    quartets = backbone(state)
+    series = []
+    for frame in run.frames(replica):
+        series.append(encode(frame, quartets))
         for site in auto.sites(frame) if auto else state["sites"]:
             try:
                 result = family(run, state, frame, site)
@@ -207,6 +270,8 @@ def candidates(
                 {"samples": data},
             )
             yield result
+    stride = run.cfg.sampling.output_stride_ps
+    correlation[str(replica)] = decorrelation(series, stride)
 
 
 def samples(run: Run, item: Row) -> list[Row]:
@@ -222,14 +287,16 @@ def fragment(run: Run) -> Row:
     """Extract candidates, preserving rejected-site diagnostics."""
     state = prepared(run)
     rejected: list[Row] = []
+    correlation: Row = {}
     index = run.out / "fragments/index.jsonl"
     receipt = save_rows(
         index,
         (
             item
             for r in run.cfg.sampling.seeds
-            for item in candidates(run, state, r, rejected)
+            for item in candidates(run, state, r, rejected, correlation)
         ),
     )
     save_rows(run.out / "fragments/rejected.jsonl", rejected)
+    save(run.out / "fragments/decorrelation.json", correlation)
     return {"families": receipt["count"], "rejected": len(rejected)}

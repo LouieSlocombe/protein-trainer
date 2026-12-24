@@ -1,6 +1,7 @@
 """Periodic imaging and backbone-aligned caps for explicitly mapped residues."""
 
 from collections import defaultdict
+from collections.abc import Iterable
 
 import numpy as np
 from ase.geometry import find_mic
@@ -71,6 +72,54 @@ def links(state: Row) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
         else:
             protected.append((a, b))
     return peptide, protected
+
+
+def dihedrals(vectors: Array) -> Array:
+    """Get the cosine and sine of dihedrals from their three bond vectors.
+
+    Rows are zero where collinear bonds leave the angle undefined.
+    """
+    first, middle, last = np.moveaxis(vectors, 1, 0)
+    left, right = np.cross(first, middle), np.cross(middle, last)
+    result = np.stack(
+        [
+            np.sum(left * right, axis=1),
+            np.linalg.norm(middle, axis=1) * np.sum(first * right, axis=1),
+        ],
+        axis=1,
+    )
+    length = np.linalg.norm(result, axis=1, keepdims=True)
+    length[length < 1e-8] = np.inf
+    return np.asarray(result / length, dtype=float)
+
+
+def torsions(
+    atoms: dict[str, int], bonds: Iterable[tuple[int, int]], elements: list[str]
+) -> dict[str, list[int]]:
+    """Find the phi, psi and chi1 quartets of one residue from its covalent graph.
+
+    ``atoms`` maps the residue's atom names to the indices used by the bonds.
+    """
+    if not {"N", "CA", "C"} <= atoms.keys():
+        return {}
+    n, ca, c = (atoms[name] for name in ("N", "CA", "C"))
+    cb = atoms.get("CB")
+    inside = set(atoms.values())
+    bonded = {(i, j) for a, b in bonds for i, j in ((a, b), (b, a)) if i in {n, c, cb}}
+    result = {}
+    for i, j in bonded:
+        # Exclude the residue itself, since proline N is also bonded to its CD.
+        if i == n and j not in inside and elements[j] == "C":
+            result["phi"] = [j, n, ca, c]
+        if i == c and j not in inside and elements[j] == "N":
+            result["psi"] = [n, ca, c, j]
+    # Use the conventional branch for Ile, Val and Thr, independent of
+    # atom ordering in the source topology.
+    for name in ("CG", "CG1", "OG", "OG1", "SG"):
+        if cb is not None and (cb, atoms.get(name)) in bonded:
+            result["chi1"] = [n, ca, cb, atoms[name]]
+            break
+    return result
 
 
 def shell(state: Row, site: Row, xyz: Array, radius: float) -> set[int]:
@@ -169,6 +218,20 @@ def rotate(xyz: Array, site: Row) -> Array:
     if np.allclose(moved, xyz):
         raise ValueError("Empty A/B displacement")
     return moved
+
+
+def radial_profile(
+    species: list[str], pos: list[list[float]]
+) -> tuple[tuple[str, ...], Array]:
+    """Sort centroid distances within each element, ignoring pose and atom order.
+
+    The RMS difference between two profiles never exceeds the aligned RMSD, so a
+    comparison cannot overlook a copy within the same tolerance.
+    """
+    xyz = np.asarray(pos, dtype=float)
+    distances = np.linalg.norm(xyz - xyz.mean(axis=0), axis=1)
+    order = sorted(range(len(species)), key=lambda i: (species[i], distances[i]))
+    return tuple(species[i] for i in order), distances[order]
 
 
 def rmsd(first: Array, second: Array) -> float:

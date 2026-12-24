@@ -7,7 +7,7 @@ from .benchmark import development, score
 from .collect import collect
 from .geometry import Array
 from .jobs import round_manifest
-from .label import label
+from .label import Budget, label
 from .orca import BOHR_A, PROTOCOL
 from .pipeline import extract_fragments, initialize, prepare_system, select_families
 from .prepare import electrons
@@ -102,8 +102,9 @@ def demo(run: Run) -> Row:
             stage(run)
         label(run)
     fixture_batch(run)
-    label(run, expand=True, budget=1.0)
+    label(run, expand=True, budget=Budget(1.0))
     summary = fixture_batch(run)
-    score(run, "F0", mock_predictions(run, 0.03))
-    score(run, "F1", mock_predictions(run, 0.01))
+    source = {"kind": "synthetic"}
+    score(run, "F0", mock_predictions(run, 0.03), source=source)
+    score(run, "F1", mock_predictions(run, 0.01), source=source)
     return {"synthetic": True, "run_dir": str(run.out), **summary, **validate(run)}

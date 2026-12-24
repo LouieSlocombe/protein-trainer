@@ -6,7 +6,7 @@ from mdtraj.formats import DCDTrajectoryFile
 
 from protein_polar.demo import fixture_batch
 from protein_polar.fragment import fragment
-from protein_polar.label import label
+from protein_polar.label import Budget, label
 from protein_polar.prepare import prepare
 from protein_polar.sample import sample
 from protein_polar.select import select
@@ -44,7 +44,7 @@ def test_full_pilot_budget(run: Run, tmp_path: Path) -> None:
     assert select(run)["labels"] == 240
     assert label(run)["pending"] == 12
     assert fixture_batch(run)["accepted"] == 12
-    assert label(run, expand=True, budget=1)["pending"] == 228
+    assert label(run, expand=True, budget=Budget(1))["pending"] == 228
     jobs = list(rows(run.out / "qm/round_00.jsonl"))
     assert len({j["job_id"] for j in jobs}) == 240
     assert Counter(j["split"] for j in jobs) == {

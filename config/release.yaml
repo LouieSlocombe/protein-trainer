@@ -1,0 +1,18 @@
+# Terms of a release. The software cannot determine these.
+# Copy this file, replace every null and run
+#   protein-polar bundle --model NAME --terms FILE --config ... --run-dir ...
+schema_version: 1
+
+# Where the foundation weights came from, and their license.
+weights_source: null
+weights_license: null
+
+# Terms for the reference labels and structures in the data manifest.
+data_license: null
+
+# What the model must not be used for.
+limitations: null
+
+# Whether the license permits passing on weights derived from the foundation. Without
+# them the bundle only identifies the weights by checksum.
+include_weights: null

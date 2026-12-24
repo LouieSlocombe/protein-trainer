@@ -4,14 +4,24 @@ import shutil
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from socket import gethostname
 
+from .archive import finished, seal
 from .collect import collect, inspect_job
 from .jobs import jobs, preflight, round_manifest
-from .label import attempt_number, label
-from .storage import Row, Run, encode, exclusive, read, rows, save
-from .workflow import resources, run_orca, wait_for_array
+from .label import Budget, attempt_number, label, stage_job
+from .storage import Row, Run, encode, exclusive, read, rows, save, save_rows
+from .workflow import (
+    accounting,
+    batch,
+    orca_ranks,
+    resources,
+    run_orca,
+    scheduler,
+    wait_for_array,
+)
 
 SLURM_COMMANDS = ("sbatch", "squeue", "sacct")
 
@@ -40,13 +50,20 @@ class Executor:
         resources(self.workers)
 
 
+def allocate(attempt: Path, task: str, usage: Row | None) -> None:
+    """Charge the scheduler's allocation, which includes time the worker missed."""
+    path = attempt / "allocation.json"
+    if usage is not None and not path.exists():
+        save(path, {"slurm_task": task, **usage})
+
+
 def interrupted(directory: Path, index: int, reason: str) -> None:
     """Archive lost attempts only when no worker or direct child owns the lock."""
     with exclusive(directory / "worker.lock"):
         attempt = directory / f"attempt_{index:02d}"
         attempt.mkdir(exist_ok=True)
         path = attempt / "status.json"
-        if not path.exists() and not (attempt / "accepted.json").exists():
+        if not finished(attempt):
             save(
                 path,
                 {
@@ -60,6 +77,7 @@ def interrupted(directory: Path, index: int, reason: str) -> None:
                     not in {"OUT_OF_MEMORY", "CANCELLED", "TIMEOUT"},
                 },
             )
+            seal(attempt)
 
 
 def reconcile(run: Run, poll: float) -> None:
@@ -80,22 +98,84 @@ def reconcile(run: Run, poll: float) -> None:
                 or not (directory / "orca.inp").is_file()
             ):
                 raise ValueError("Unexpected Slurm job directory")
-            state = result["states"][f"{number}_{i}"]
+            task = f"{number}_{i}"
+            state = result["states"][task]
             index = int(command[-1])
-            if not (directory / f"attempt_{index:02d}/status.json").exists():
+            attempt = directory / f"attempt_{index:02d}"
+            if not finished(attempt):
                 reason = "Missing Slurm output" if state == "COMPLETED" else state
                 interrupted(directory, index, reason)
+            allocate(attempt, task, result.get("usage", {}).get(task))
+
+
+def confirm_ended(attempt: Path) -> None:
+    """Look beyond the file lock when the worker ran on another machine.
+
+    Kernel locks settle the question on a single host. They may not cross a shared
+    filesystem, so an attempt from elsewhere needs evidence from the scheduler.
+    """
+    record = attempt / "started.json"
+    if not record.is_file():
+        return
+    worker = read(record)
+    if worker["host"] == gethostname():
+        return
+    task = worker["slurm_task"]
+    if task and shutil.which("squeue"):
+        if scheduler(["squeue", "-h", "-j", task, "-o", "%T"]):
+            raise ValueError(
+                f"Slurm task {task} is still active for {attempt}. "
+                "Wait for it to finish or cancel it before resuming"
+            )
+        # Only an array task maps to a single attempt. Other allocations can hold
+        # several, so their totals cannot be assigned here.
+        if "_" in task and shutil.which("sacct"):
+            allocate(attempt, task, accounting(task)[1].get(task))
+        return
+    origin = f"Slurm task {task}" if task else f"process {worker['pid']}"
+    raise ValueError(
+        f"Cannot tell whether {origin} on {worker['host']} still owns {attempt}. "
+        f"Confirm that it has ended, delete {record} and resume"
+    )
 
 
 def recover(run: Run, work: list[Row]) -> None:
     """Account for local launchers lost between starting and archiving."""
     for job in work:
         directory = run.out / "qm" / job["job_id"]
-        for path in directory.glob("attempt_*"):
-            if not (path / "status.json").exists():
+        for path in sorted(directory.glob("attempt_*")):
+            if not finished(path):
+                with exclusive(directory / "worker.lock"):
+                    confirm_ended(path)
                 interrupted(
                     directory, int(path.name.split("_")[1]), "Interrupted ORCA worker"
                 )
+
+
+def stage_queue(
+    run: Run, folder: Path, name: str, work: list[Row], *, context: str
+) -> Row:
+    """Prepare launchers for calculations kept apart from the pilot archive.
+
+    Pending work is never executed or submitted here.
+    """
+    queue = replace(run, out=folder.resolve())
+    manifest = queue.out / "qm/jobs.jsonl"
+    if manifest.exists() and list(rows(manifest)) != work:
+        raise ValueError(
+            f"{context.capitalize()} jobs differ from the existing manifest"
+        )
+    recover(queue, work)
+    commands = [
+        command
+        for job in work
+        if (command := stage_job(queue, job, context=context)) is not None
+    ]
+    save_rows(manifest, work)
+    launch: Row = {"tasks": 0}
+    if not run.cfg.fixture:
+        launch = batch(queue, name, commands, submit=False, mpi_ranks=orca_ranks())
+    return {"pending": len(commands), "batch": launch}
 
 
 def progress(run: Run, states: dict[str, str], cost: Row | None = None) -> None:
@@ -144,13 +224,14 @@ def local(
 
 
 def wave(
-    run: Run, executor: Executor, *, expand: bool, budget: float | None, round_id: int
+    run: Run, executor: Executor, *, expand: bool, budget: Budget, round_id: int
 ) -> Row:
     """Retry eligible attempts only, keeping failed archives in the cost estimate."""
-    manifest = round_manifest(run, round_id)
     for _ in range(run.cfg.reference.max_retries + 2):
         label(run, expand=expand, budget=budget, round_id=round_id)
-        work = list(rows(manifest))
+        work = jobs(run, round_id)
+        if not round_id and not expand:
+            work = preflight(run, work)
         states = {j["job_id"]: status(run, j) for j in work}
         tasks = [(j, n) for j in work if (n := attempt_number(run, j)) is not None]
         progress(run, states)
@@ -177,22 +258,24 @@ def execute_labels(
     executor: Executor,
     *,
     expand: bool = False,
-    budget: float | None = None,
+    budget: Budget | None = None,
     round_id: int = 0,
 ) -> Row:
-    """Finish preflight before considering an explicitly budgeted pilot expansion."""
+    """Finish or repair the preflight before an explicitly budgeted expansion."""
+    budget = budget or Budget()
     executor.check(run)
     with exclusive(run.out / "workflow/orca.lock"):
         reconcile(run, executor.poll)
         work = jobs(run, round_id)
         recover(run, work)
         manifest = round_manifest(run, 0)
-        expanded = False
+        settled = False
         if manifest.exists():
-            collect(run)
-            expanded = not round_id and len(list(rows(manifest))) > len(preflight(work))
-        if not round_id and not expanded:
-            result = wave(run, executor, expand=False, budget=None, round_id=0)
+            complete = collect(run)["cost"]["preflight_complete"]
+            expanded = len(list(rows(manifest))) > len(preflight(run, work))
+            settled = complete and expanded
+        if not round_id and not settled:
+            result = wave(run, executor, expand=False, budget=budget, round_id=0)
             if not expand:
                 return result
         return wave(run, executor, expand=expand, budget=budget, round_id=round_id)

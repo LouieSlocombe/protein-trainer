@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
-from .fragment import samples
+from .fragment import DESCRIPTOR, DESCRIPTOR_VERSION, check_descriptors, samples
 from .geometry import Array, rmsd
 from .storage import Row, Run, rows, save, save_rows
 
@@ -127,6 +127,7 @@ def _select_replica(run: Run, replica: int, pool: list[Row]) -> list[Row]:
 def select(run: Run) -> Row:
     """Apply per-class quotas independently and record every decision."""
     candidates = list(rows(run.out / "fragments/index.jsonl"))
+    check_descriptors(candidates)
     pool = deduplicate(run, candidates)
     output = run.out / "selection"
     cfg = run.cfg.fragments
@@ -144,7 +145,14 @@ def select(run: Run) -> Row:
             "policy": cfg.shortfall,
         }
     save(output / "availability.json", availability)
-    save(output / "scaling.json", standardize(pool))
+    save(
+        output / "scaling.json",
+        {
+            "descriptor_version": DESCRIPTOR_VERSION,
+            "names": DESCRIPTOR,
+            **standardize(pool),
+        },
+    )
     selected = [
         item
         for replica in run.cfg.sampling.seeds
