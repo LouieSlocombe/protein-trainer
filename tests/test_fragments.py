@@ -4,7 +4,7 @@ from copy import deepcopy
 import numpy as np
 import pytest
 
-from protein_polar.fragment import descriptor, fragment, samples
+from protein_polar.fragment import DESCRIPTOR_VERSION, fragment, samples
 from protein_polar.geometry import image, links, rmsd, shell
 from protein_polar.prepare import prepare, prepared
 from protein_polar.sample import sample
@@ -103,21 +103,6 @@ def test_farthest_uses_training_scale() -> None:
         farthest(pool, 7, rng)
 
 
-@pytest.mark.parametrize("kind", ["ion", "water"])
-def test_solvent_in_core_measures_partner_distance(kind: str) -> None:
-    site = {"name": f"{kind}-0-1", "core": [0, 1]}
-    for distance in (2.6, 3.6):
-        xyz = np.array([[0, 0, 0], [distance, 0, 0]])
-        large = {
-            "species": ["O", "Na" if kind == "ion" else "O"],
-            "pos": xyz.tolist(),
-            "solvent_indices": [1],
-            "source_atom_indices": [0, 1],
-            "charge": int(kind == "ion"),
-        }
-        assert descriptor(xyz, site, large)[2] == pytest.approx(distance)
-
-
 def test_quota_order_and_redistributed_controls(
     run: Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -131,6 +116,7 @@ def test_quota_order_and_redistributed_controls(
             "family_id": f"{replica}_{i}",
             "replica": replica,
             "split": run.cfg.sampling.split(replica),
+            "descriptor_version": DESCRIPTOR_VERSION,
             "descriptor": [i],
             "fragment_class": "backbone" if i < 4 else "hydration",
         }

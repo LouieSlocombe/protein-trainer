@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from .fragment import samples
+from .fragment import check_descriptors, samples
 from .orca import PROTOCOL
 from .storage import Row, Run, digest, rows
 
@@ -39,6 +39,9 @@ def jobs(run: Run, round_id: int = 0) -> list[Row]:
         selected
     ):
         raise ValueError("Selection and label budget differ")
+    # Finish a round that is already staged, even after the definition changes.
+    if not round_manifest(run, round_id).exists():
+        check_descriptors(selected)
     work = []
     for item in selected:
         if run.cfg.sampling.split(item["replica"]) != item["split"] or (

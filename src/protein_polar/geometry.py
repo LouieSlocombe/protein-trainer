@@ -1,6 +1,7 @@
 """Periodic imaging and backbone-aligned caps for explicitly mapped residues."""
 
 from collections import defaultdict
+from collections.abc import Iterable
 
 import numpy as np
 from ase.geometry import find_mic
@@ -71,6 +72,35 @@ def links(state: Row) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
         else:
             protected.append((a, b))
     return peptide, protected
+
+
+def torsions(
+    atoms: dict[str, int], bonds: Iterable[tuple[int, int]], elements: list[str]
+) -> dict[str, list[int]]:
+    """Find the phi, psi and chi1 quartets of one residue from its covalent graph.
+
+    ``atoms`` maps the residue's atom names to the indices used by the bonds.
+    """
+    if not {"N", "CA", "C"} <= atoms.keys():
+        return {}
+    n, ca, c = (atoms[name] for name in ("N", "CA", "C"))
+    cb = atoms.get("CB")
+    inside = set(atoms.values())
+    bonded = {(i, j) for a, b in bonds for i, j in ((a, b), (b, a)) if i in {n, c, cb}}
+    result = {}
+    for i, j in bonded:
+        # Exclude the residue itself, since proline N is also bonded to its CD.
+        if i == n and j not in inside and elements[j] == "C":
+            result["phi"] = [j, n, ca, c]
+        if i == c and j not in inside and elements[j] == "N":
+            result["psi"] = [n, ca, c, j]
+    # Use the conventional branch for Ile, Val and Thr, independent of
+    # atom ordering in the source topology.
+    for name in ("CG", "CG1", "OG", "OG1", "SG"):
+        if cb is not None and (cb, atoms.get(name)) in bonded:
+            result["chi1"] = [n, ca, cb, atoms[name]]
+            break
+    return result
 
 
 def shell(state: Row, site: Row, xyz: Array, radius: float) -> set[int]:

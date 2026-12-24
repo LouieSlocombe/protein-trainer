@@ -5,6 +5,7 @@ import sys
 
 from .execution import Executor, execute_labels
 from .fragment import fragment
+from .jobs import jobs
 from .label import Budget
 from .prepare import prepare, prepared
 from .sample import sample
@@ -83,6 +84,8 @@ def extract_fragments(run: Run) -> Row:
 def select_families(run: Run) -> Row:
     """Keep selection decisions, training pool and audit data under one receipt."""
     if run.complete("selection"):
+        # Check an unstaged pilot before its families are used.
+        jobs(run)
         labels = run.cfg.labels
         families = labels // run.cfg.fragments.structures_per_family
         return {"families": families, "labels": labels}

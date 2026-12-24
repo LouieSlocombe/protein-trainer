@@ -10,6 +10,7 @@ from numpy.typing import ArrayLike
 
 from .benchmark import development
 from .export import load_model, periodic, verified_model
+from .fragment import check_descriptors
 from .geometry import Array
 from .inference import atoms_for
 from .prepare import prepared
@@ -208,6 +209,7 @@ def explore(
         or len(pool) < cfg.labels_per_round // 4
     ):
         raise ValueError("Insufficient or contaminated training pool")
+    check_descriptors([*prior, *pool])
     directory = run.out / f"rounds/round_{round_id:02d}"
     selection = run.out / f"selection/round_{round_id:02d}.jsonl"
     if selection.exists():

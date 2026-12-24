@@ -9,6 +9,7 @@ import numpy as np
 from ase import Atoms
 from pydantic import Field, PositiveInt
 
+from . import geometry
 from .config import Name, Schema
 from .fragment import samples
 from .geodesic import TOLERANCE, interpolate
@@ -87,31 +88,14 @@ def scan_plan(run: Run, options: ScanOptions) -> Row:
 
 def torsions(state: Row, sample: Row, kind: str) -> list[tuple[str, list[int]]]:
     """Find the observed phi, psi or chi1 quartets, including cap neighbours."""
-    core = sample["core_indices"]
-    edges = fragment_bonds(state, sample)
-    if kind == "sidechain":
-        # Use the conventional branch for Ile, Val and Thr, independent of
-        # atom ordering in the source topology.
-        source = sample["source_atom_indices"]
-        for group in state["groups"]:
-            atoms = group["atoms"]
-            if atoms.get("CB") != source[core[2]]:
-                continue
-            for name in ("CG", "CG1", "OG", "OG1", "SG"):
-                if name in atoms and atoms[name] in source:
-                    fourth = source.index(atoms[name])
-                    if (core[2], fourth) in edges or (fourth, core[2]) in edges:
-                        return [("chi1_deg", [*core[:3], fourth])]
-        return []
-    ca, n, c = core[:3]
-    angles = []
-    for i, j in edges:
-        for a, b in ((i, j), (j, i)):
-            if a == n and b != ca and sample["species"][b] == "C":
-                angles.append(("phi_deg", [b, n, ca, c]))
-            if a == c and sample["species"][b] == "N":
-                angles.append(("psi_deg", [n, ca, c, b]))
-    return angles
+    source = sample["source_atom_indices"]
+    local = {atom: i for i, atom in enumerate(source) if atom is not None}
+    centre = source[sample["core_indices"][0]]
+    group = next(g for g in state["groups"] if centre in g["atoms"].values())
+    atoms = {name: local[i] for name, i in group["atoms"].items() if i in local}
+    angles = geometry.torsions(atoms, fragment_bonds(state, sample), sample["species"])
+    names = ("chi1",) if kind == "sidechain" else ("phi", "psi")
+    return [(f"{name}_deg", angles[name]) for name in names if name in angles]
 
 
 def measure(state: Row, sample: Row, kind: str, path: Array) -> tuple[str, list[float]]:
