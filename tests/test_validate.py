@@ -1,6 +1,12 @@
+import numpy as np
 import pytest
 
 from protein_polar.__main__ import main
+from protein_polar.benchmark import EV_KCAL_MOL, development
+from protein_polar.boundary import sensitivity
+from protein_polar.demo import demo, fixture_batch
+from protein_polar.jobs import PREFLIGHT_FAMILIES
+from protein_polar.label import label
 from protein_polar.storage import Row, Run, read, save
 from protein_polar.validate import interpretation, intervals, validate
 
@@ -22,6 +28,51 @@ def test_report_without_blind_access(run: Run) -> None:
     (run.out / "runs/F0/errors.jsonl").write_text("")
     with pytest.raises(ValueError, match="changed"):
         validate(run)
+
+
+def test_reference_sensitivity_to_the_boundary(run: Run) -> None:
+    demo(run)
+    records = development(run)
+    family = [j for j in records if j["family_id"] == records[0]["family_id"]]
+    energies = {("small", "A"): 1.0, ("small", "B"): 1.1}
+    energies.update({("large", "A"): 5.0, ("large", "B"): 5.2})
+    for job in family:
+        job["REF_energy"] = energies[job["shell"], job["variant"]]
+        forces = np.zeros((len(job["species"]), 3))
+        if job["shell"] == "large":
+            forces[job["core_indices"], 0] = -0.3
+            # Atoms outside the shared core are not comparable.
+            forces[job["cap_indices"]] = 99.0
+        job["REF_forces"] = forces.tolist()
+    result = sensitivity(family, run.cfg.criteria)
+    detail = result["details"][0]
+    assert detail["gap_change_kcal_mol"] == pytest.approx(0.1 * EV_KCAL_MOL)
+    assert detail["core_force_change_eV_A"] == pytest.approx(0.1)
+    assert detail["largest_component_eV_A"] == pytest.approx(0.3)
+    assert detail["exceeds"] == ["gap", "core"]
+    assert result["by_class"][detail["fragment_class"]]["sensitive"] == 1
+
+    for job in family:
+        job["REF_energy"] = 1.0
+        job["REF_forces"] = np.zeros((len(job["species"]), 3)).tolist()
+    assert sensitivity(family, run.cfg.criteria)["sensitive"] == 0
+    incomplete = [{**j, "complete_family": False} for j in family]
+    assert sensitivity(incomplete, run.cfg.criteria)["families"] == 0
+    with pytest.raises(ValueError, match="development labels only"):
+        sensitivity([{**family[0], "split": "blind_test"}], run.cfg.criteria)
+
+
+def test_boundary_report_excludes_reserved_labels(pool: Run) -> None:
+    label(pool)
+    summary = fixture_batch(pool)
+    report = read(pool.out / "qm/boundary.json")
+    # The report is available after the preflight, before any expansion.
+    assert report["families"] == PREFLIGHT_FAMILIES
+    assert summary["boundary_sensitive_families"] == report["sensitive"]
+    demo(pool)
+    report = read(pool.out / "qm/boundary.json")
+    assert {item["split"] for item in report["details"]} == {"train", "validation"}
+    assert read(pool.out / "reports/metrics.json")["boundary"] == report
 
 
 def test_paired_parent_bootstrap() -> None:

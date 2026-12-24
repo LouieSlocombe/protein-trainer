@@ -9,6 +9,7 @@ from ase import Atoms
 from ase.io import write as write_ase
 
 from . import archive
+from .boundary import sensitivity
 from .jobs import (
     jobs,
     preflight,
@@ -192,11 +193,12 @@ def collect(run: Run) -> Row:
     counts = Counter(j["family_id"] for j in records if j["status"] == "accepted")
     for job in records:
         job["complete_family"] = counts[job["family_id"]] == 4
+    development = [j for j in records if j["split"] != "blind_test"]
     write_partition(
-        run.out / "data",
-        [j for j in records if j["split"] != "blind_test"],
-        {"train": "train", "validation": "valid"},
+        run.out / "data", development, {"train": "train", "validation": "valid"}
     )
+    boundary = sensitivity(development, run.cfg.criteria)
+    save(root / "boundary.json", boundary)
     write_partition(
         run.out / "reserved",
         [j for j in records if j["split"] == "blind_test"],
@@ -209,5 +211,6 @@ def collect(run: Run) -> Row:
         "accepted": sum(counts.values()),
         "complete_families": sum(n == 4 for n in counts.values()),
         "failed_attempts": len(failures),
+        "boundary_sensitive_families": boundary["sensitive"],
         "cost": cost,
     }

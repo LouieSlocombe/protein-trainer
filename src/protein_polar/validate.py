@@ -5,6 +5,7 @@ from collections import defaultdict
 import numpy as np
 
 from .benchmark import checked_benchmark, development
+from .boundary import sensitivity
 from .jobs import replacements
 from .storage import Row, Run, digest, read, save, write
 
@@ -159,6 +160,14 @@ def markdown(report: Row) -> str:
             ),
         ]
     )
+    boundary = report["boundary"]
+    if boundary["sensitive"]:
+        lines.append(
+            f"The reference itself changes by more than a target between the two "
+            f"shells in {boundary['sensitive']} of {boundary['families']} development "
+            "families. Test a third shell or an embedded reference for them before "
+            "adding more small fragments. See boundary in metrics.json."
+        )
     if report["replacements"]:
         lines.append(
             f"Replaced families: {len(report['replacements'])}. Their reference "
@@ -179,7 +188,8 @@ def markdown(report: Row) -> str:
 
 def validate(run: Run) -> Row:
     """Compare only models benchmarked on exactly the current development labels."""
-    data_hash = digest(development(run))
+    records = development(run)
+    data_hash = digest(records)
     cfg = run.cfg.criteria
     limits = {
         "gaps": cfg.gap_mae_kcal_mol,
@@ -215,6 +225,7 @@ def validate(run: Run) -> Row:
         "parents": models["F0"]["parents"],
         "validation_families": len(residuals["F0"]),
         "core_hours": read(run.out / "qm/cost.json")["total_core_hours"],
+        "boundary": sensitivity(records, cfg),
         "environments": run.environments(),
         "replacements": replacements(run),
         "units": {
