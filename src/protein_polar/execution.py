@@ -11,9 +11,9 @@ from socket import gethostname
 from .archive import finished, seal
 from .collect import collect, inspect_job
 from .jobs import jobs, preflight, round_manifest
-from .label import attempt_number, label
+from .label import Budget, attempt_number, label
 from .storage import Row, Run, encode, exclusive, read, rows, save
-from .workflow import resources, run_orca, scheduler, wait_for_array
+from .workflow import accounting, resources, run_orca, scheduler, wait_for_array
 
 SLURM_COMMANDS = ("sbatch", "squeue", "sacct")
 
@@ -40,6 +40,13 @@ class Executor:
                     raise ValueError(f"Slurm command unavailable: {tool}")
         # Each array task repeats allocation and scratch checks on its own node.
         resources(self.workers)
+
+
+def allocate(attempt: Path, task: str, usage: Row | None) -> None:
+    """Charge the scheduler's allocation, which includes time the worker missed."""
+    path = attempt / "allocation.json"
+    if usage is not None and not path.exists():
+        save(path, {"slurm_task": task, **usage})
 
 
 def interrupted(directory: Path, index: int, reason: str) -> None:
@@ -83,11 +90,14 @@ def reconcile(run: Run, poll: float) -> None:
                 or not (directory / "orca.inp").is_file()
             ):
                 raise ValueError("Unexpected Slurm job directory")
-            state = result["states"][f"{number}_{i}"]
+            task = f"{number}_{i}"
+            state = result["states"][task]
             index = int(command[-1])
-            if not (directory / f"attempt_{index:02d}/status.json").exists():
+            attempt = directory / f"attempt_{index:02d}"
+            if not finished(attempt):
                 reason = "Missing Slurm output" if state == "COMPLETED" else state
                 interrupted(directory, index, reason)
+            allocate(attempt, task, result.get("usage", {}).get(task))
 
 
 def confirm_ended(attempt: Path) -> None:
@@ -109,6 +119,10 @@ def confirm_ended(attempt: Path) -> None:
                 f"Slurm task {task} is still active for {attempt}. "
                 "Wait for it to finish or cancel it before resuming"
             )
+        # Only an array task maps to a single attempt. Other allocations can hold
+        # several, so their totals cannot be assigned here.
+        if "_" in task and shutil.which("sacct"):
+            allocate(attempt, task, accounting(task)[1].get(task))
         return
     origin = f"Slurm task {task}" if task else f"process {worker['pid']}"
     raise ValueError(
@@ -176,13 +190,14 @@ def local(
 
 
 def wave(
-    run: Run, executor: Executor, *, expand: bool, budget: float | None, round_id: int
+    run: Run, executor: Executor, *, expand: bool, budget: Budget, round_id: int
 ) -> Row:
     """Retry eligible attempts only, keeping failed archives in the cost estimate."""
-    manifest = round_manifest(run, round_id)
     for _ in range(run.cfg.reference.max_retries + 2):
         label(run, expand=expand, budget=budget, round_id=round_id)
-        work = list(rows(manifest))
+        work = jobs(run, round_id)
+        if not round_id and not expand:
+            work = preflight(work)
         states = {j["job_id"]: status(run, j) for j in work}
         tasks = [(j, n) for j in work if (n := attempt_number(run, j)) is not None]
         progress(run, states)
@@ -209,22 +224,24 @@ def execute_labels(
     executor: Executor,
     *,
     expand: bool = False,
-    budget: float | None = None,
+    budget: Budget | None = None,
     round_id: int = 0,
 ) -> Row:
-    """Finish preflight before considering an explicitly budgeted pilot expansion."""
+    """Finish or repair the preflight before an explicitly budgeted expansion."""
+    budget = budget or Budget()
     executor.check(run)
     with exclusive(run.out / "workflow/orca.lock"):
         reconcile(run, executor.poll)
         work = jobs(run, round_id)
         recover(run, work)
         manifest = round_manifest(run, 0)
-        expanded = False
+        settled = False
         if manifest.exists():
-            collect(run)
-            expanded = not round_id and len(list(rows(manifest))) > len(preflight(work))
-        if not round_id and not expanded:
-            result = wave(run, executor, expand=False, budget=None, round_id=0)
+            complete = collect(run)["cost"]["preflight_complete"]
+            expanded = len(list(rows(manifest))) > len(preflight(work))
+            settled = complete and expanded
+        if not round_id and not settled:
+            result = wave(run, executor, expand=False, budget=budget, round_id=0)
             if not expand:
                 return result
         return wave(run, executor, expand=expand, budget=budget, round_id=round_id)

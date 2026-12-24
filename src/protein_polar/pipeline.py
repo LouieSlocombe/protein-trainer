@@ -5,6 +5,7 @@ import sys
 
 from .execution import Executor, execute_labels
 from .fragment import fragment
+from .label import Budget
 from .prepare import prepare, prepared
 from .sample import sample
 from .select import select
@@ -100,11 +101,10 @@ def select_families(run: Run) -> Row:
     return result
 
 
-def pipeline(
-    run: Run, executor: Executor, *, expand: bool, budget: float | None
-) -> Row:
+def pipeline(run: Run, executor: Executor, *, expand: bool, budget: Budget) -> Row:
     """Accept raw or previously mapped systems, keeping blind labels separate."""
-    if expand and (budget is None or not math.isfinite(budget) or budget <= 0):
+    ceiling = budget.core_hours
+    if expand and (ceiling is None or not math.isfinite(ceiling) or ceiling <= 0):
         raise ValueError("Expansion requires a positive --budget-core-hours")
     executor.check(run)
     if run.cfg.source:

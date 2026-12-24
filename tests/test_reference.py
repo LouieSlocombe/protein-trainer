@@ -10,7 +10,7 @@ from ase.io import iread
 from protein_polar.collect import collect
 from protein_polar.demo import demo, fixture_batch, fixture_output, harmonic
 from protein_polar.jobs import jobs
-from protein_polar.label import attempt_number, label
+from protein_polar.label import Budget, attempt_number, label
 from protein_polar.orca import (
     BOHR_A,
     HARTREE_EV,
@@ -116,7 +116,7 @@ def test_datasets(run: Run) -> None:
         assert {a.info["charge"] for a in records} == {0, 1}
     with pytest.raises(ValueError, match="already expanded"):
         label(run)
-    assert label(run, expand=True, budget=1)["pending"] == 0
+    assert label(run, expand=True, budget=Budget(1))["pending"] == 0
 
 
 def test_restage_preserves_existing_inputs(pool: Run) -> None:
@@ -211,8 +211,8 @@ def test_failed_recovery_and_budget(pool: Run) -> None:
     result = collect(pool)
     assert result["failed_attempts"] == 1
     assert result["complete_families"] == 2
-    with pytest.raises(ValueError, match="budget"):
-        label(pool, expand=True, budget=100)
+    with pytest.raises(ValueError, match="preflight"):
+        label(pool, expand=True, budget=Budget(100))
     assert label(pool)["pending"] == 1
     fixture_output(pool, first, 1)
     cost = collect(pool)["cost"]
@@ -220,13 +220,13 @@ def test_failed_recovery_and_budget(pool: Run) -> None:
     assert cost["pilot_spent_core_hours"] == pytest.approx(13 / 3600)
     assert "corrupted" in path.read_text()
     with pytest.raises(ValueError, match="budget"):
-        label(pool, expand=True, budget=0.00001)
-    assert label(pool, expand=True, budget=1)["pending"] == 8
+        label(pool, expand=True, budget=Budget(0.00001))
+    assert label(pool, expand=True, budget=Budget(1))["pending"] == 8
     (directory / "attempt_01/orca.out").write_text("SCF NOT CONVERGED")
     assert collect(pool)["failed_attempts"] == 2
     assert attempt_number(pool, first) is None
     with pytest.raises(ValueError, match="preflight"):
-        label(pool, expand=True, budget=1)
+        label(pool, expand=True, budget=Budget(1))
 
 
 @pytest.mark.usefixtures("stub")

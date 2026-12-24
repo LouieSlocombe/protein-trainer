@@ -15,7 +15,7 @@ from protein_polar.export import (
     worker,
 )
 from protein_polar.fit import fit
-from protein_polar.label import label
+from protein_polar.label import Budget, label
 from protein_polar.storage import Run, read, rows, save_rows
 
 
@@ -117,7 +117,7 @@ def test_acquire_label_refit(run: Run) -> None:
     assert (directory / "calibration.json").is_file()
     with pytest.raises(ValueError, match="already acquired"):
         explore(run, 1, names, acquiring=True)
-    assert label(run, round_id=1, budget=1)["pending"] == 4
+    assert label(run, round_id=1, budget=Budget(1))["pending"] == 4
     assert fixture_batch(run, 1)["accepted"] == 24
     with pytest.raises(ValueError, match="Rebenchmark"):
         fit(run, "target", None)

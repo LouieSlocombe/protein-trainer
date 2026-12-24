@@ -177,6 +177,10 @@ def test_scan_recovery_needs_evidence_from_other_hosts(
         stage(run, folder, images)
     if task:
         monkeypatch.setattr("protein_polar.execution.shutil.which", lambda name: name)
+        usage = {task: {"cores": 2, "elapsed_s": 1800}}
+        monkeypatch.setattr(
+            "protein_polar.execution.accounting", lambda _: ({task: "TIMEOUT"}, usage)
+        )
         with pytest.raises(ValueError, match="77_0 is still active"):
             stage(run, folder, images)
     else:
@@ -184,6 +188,11 @@ def test_scan_recovery_needs_evidence_from_other_hosts(
     assert not (attempt / "status.json").exists()
     assert stage(run, folder, images)["pending"] == 3
     assert read(attempt / "status.json")["reason"] == "Interrupted ORCA worker"
+    save_rows(folder / "images.jsonl", images)
+    collect_scan(run, folder)
+    image = next(rows(folder / "results.jsonl"))
+    assert image["timing_unknown"] is (task is None)
+    assert image["core_hours"] == (1 if task else 0)
 
 
 def test_scan_rejects_changed_input(run: Run) -> None:

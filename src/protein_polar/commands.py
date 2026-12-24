@@ -22,7 +22,7 @@ from .explore import explore
 from .export import export
 from .fit import fit
 from .jobs import PREFLIGHT_FAMILIES
-from .label import label
+from .label import Budget, label
 from .pipeline import (
     extract_fragments,
     initialize,
@@ -131,6 +131,11 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
     }
 
 
+def budget_options(args: argparse.Namespace) -> Budget:
+    """Combine the approved ceiling with any explicit review of missing costs."""
+    return Budget(args.budget_core_hours, args.accept_unknown_costs)
+
+
 def reference(run: Run, args: argparse.Namespace) -> Row:
     """Keep input generation the default until an executor is selected."""
     if args.submit or args.execute_local:
@@ -138,11 +143,11 @@ def reference(run: Run, args: argparse.Namespace) -> Row:
             run,
             Executor(args.submit, args.workers, args.poll_seconds),
             expand=args.expand,
-            budget=args.budget_core_hours,
+            budget=budget_options(args),
             round_id=args.round,
         )
     return label(
-        run, expand=args.expand, budget=args.budget_core_hours, round_id=args.round
+        run, expand=args.expand, budget=budget_options(args), round_id=args.round
     )
 
 
@@ -185,6 +190,8 @@ def validate_options(run: Run, args: argparse.Namespace) -> None:
         raise ValueError("--execute-local requires run or label")
     if args.expand and args.stage not in {"run", "label"}:
         raise ValueError("--expand requires run or label")
+    if args.accept_unknown_costs and args.budget_core_hours is None:
+        raise ValueError("--accept-unknown-costs requires --budget-core-hours")
     if args.round and args.stage not in {"label", "explore"}:
         raise ValueError("--round requires label or explore")
     if not 0 <= args.round <= run.cfg.exploration.max_rounds_before_review:
@@ -220,7 +227,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
             run,
             Executor(args.submit, args.workers, args.poll_seconds),
             expand=args.expand,
-            budget=args.budget_core_hours,
+            budget=budget_options(args),
         )
     if args.stage == "source":
         return ingest(run)

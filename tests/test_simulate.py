@@ -9,7 +9,7 @@ from protein_polar.prepare import prepared
 from protein_polar.sample import frames, sample
 from protein_polar.simulate import checkpoint, simulate
 from protein_polar.storage import Run, read, save
-from protein_polar.workflow import wait_for_array
+from protein_polar.workflow import ACCOUNTING_POLLS, wait_for_array
 
 
 def test_cpu_restart(smoke: Run) -> None:
@@ -67,15 +67,21 @@ def test_schedule(raw: Run) -> None:
 def test_reconcile_scheduler(tmp_path: Path) -> None:
     save(tmp_path / "submission.json", {"slurm_id": "123;cluster", "tasks": 2})
     with (
-        patch("protein_polar.workflow.scheduler", side_effect=["", "123_0|COMPLETED"]),
+        patch(
+            "protein_polar.workflow.scheduler",
+            side_effect=["", *["123_0|COMPLETED"] * ACCOUNTING_POLLS],
+        ),
         pytest.raises(ValueError, match="Unconfirmed"),
     ):
         wait_for_array(tmp_path, 0.001)
+    assert not (tmp_path / "finished.json").exists()
+    late = "123_0|COMPLETED|4|900\n123_1|CANCELLED by 1000||"
     with patch(
         "protein_polar.workflow.scheduler",
-        side_effect=["RUNNING", "", "123_0|COMPLETED\n123_1|PREEMPTED"],
+        side_effect=["RUNNING", "", "123_0|COMPLETED|4|900\n123_1|RUNNING|4|5", late],
     ) as query:
         result = wait_for_array(tmp_path, 0.001)
-        assert result["states"]["123_1"] == "PREEMPTED"
+        assert result["states"]["123_1"] == "CANCELLED"
+        assert result["usage"] == {"123_0": {"cores": 4, "elapsed_s": 900}}
         assert wait_for_array(tmp_path, 0.001) == result
-        assert query.call_count == 3
+        assert query.call_count == 4

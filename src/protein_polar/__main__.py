@@ -73,6 +73,11 @@ def _execution(cli: argparse.ArgumentParser, stage: str | None) -> None:
             type=float,
             help="Approved total core-hours for expansion or acquisition",
         )
+        group.add_argument(
+            "--accept-unknown-costs",
+            action="store_true",
+            help="Approve a forecast that omits attempts with no recorded timing",
+        )
     execution.add_argument("--submit", action="store_true", help="Submit jobs to Slurm")
     if stage in {None, "run", "sample", "label"}:
         group.add_argument(

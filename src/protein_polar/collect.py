@@ -53,7 +53,10 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
             if "status.json" in edited:
                 unknown = True
                 raise ValueError("Archived status.json changed after completion")
-            timing = read(attempt / "status.json")
+            allocation = attempt / "allocation.json"
+            timing = read(
+                allocation if allocation.is_file() else attempt / "status.json"
+            )
             unknown |= timing.get("timing_unknown", False)
             hours = timing["cores"] * timing["elapsed_s"] / 3600
             if not np.isfinite(hours) or hours < 0:
@@ -81,34 +84,47 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
 
 
 def account(run: Run, results: list[Row], *, pilot: list[Row] | None = None) -> Row:
-    """Estimate total pilot cost by atom-count bins, including failed attempts."""
+    """Track the pilot and each acquisition round, including failed attempts.
+
+    Pilot costs per atom-count bin supply the forecast for every remaining job.
+    """
     if pilot is None:
         pilot = jobs(run)
-    check = {j["job_id"] for j in preflight(pilot)}
-    measured = [j for j in results if not j["round"]]
-    accepted = {j["job_id"] for j in measured if j["status"] == "accepted"}
-    elapsed = sum(j["core_hours"] for j in measured)
+    groups: dict[int, list[Row]] = defaultdict(list)
+    for job in results:
+        groups[job["round"]].append(job)
+    accepted = {j["job_id"] for j in results if j["status"] == "accepted"}
     bins: dict[int, list[float]] = defaultdict(list)
-    for job in measured:
+    for job in groups[0]:
         if job["status"] == "accepted":
             bins[len(job["species"]) // 50].append(job["core_hours"])
-    mean = elapsed / max(1, len(accepted))
+    spent = sum(j["core_hours"] for j in groups[0])
+    mean = spent / max(1, sum(map(len, bins.values())))
     rate = {k: sum(values) / len(values) for k, values in bins.items()}
-    remaining = sum(
-        rate.get(len(j["species"]) // 50, mean)
-        for j in pilot
-        if j["job_id"] not in accepted
-    )
+
+    def budget(work: list[Row], measured: list[Row]) -> Row:
+        used = sum(j["core_hours"] for j in measured)
+        remaining = [j for j in work if j["job_id"] not in accepted]
+        return {
+            "spent_core_hours": used,
+            "forecast_core_hours": used
+            + sum(rate.get(len(j["species"]) // 50, mean) for j in remaining),
+            "jobs_with_unknown_timing": sum(j["timing_unknown"] for j in measured),
+            "remaining_jobs": len(remaining),
+        }
+
+    total = budget(pilot, groups.pop(0))
     return {
-        "preflight_complete": check <= accepted,
-        "pilot_spent_core_hours": elapsed,
-        "jobs_with_unknown_timing": sum(j["timing_unknown"] for j in measured),
+        "preflight_complete": {j["job_id"] for j in preflight(pilot)} <= accepted,
+        "pilot_spent_core_hours": total["spent_core_hours"],
+        "jobs_with_unknown_timing": total["jobs_with_unknown_timing"],
         "mean_core_hours": mean,
         "bin_means": rate,
-        "forecast_core_hours": elapsed + remaining,
+        "forecast_core_hours": total["forecast_core_hours"],
         "extrapolated_bins": sorted(
             {len(j["species"]) // 50 for j in pilot} - rate.keys()
         ),
+        "rounds": {str(k): budget(jobs, jobs) for k, jobs in sorted(groups.items())},
         "total_core_hours": sum(j["core_hours"] for j in results),
     }
 

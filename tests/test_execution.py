@@ -4,9 +4,10 @@ from unittest.mock import patch
 
 import pytest
 
+from protein_polar.collect import collect
 from protein_polar.execution import Executor, execute_labels
 from protein_polar.jobs import jobs
-from protein_polar.label import label
+from protein_polar.label import Budget, label
 from protein_polar.storage import Run, read, rows
 from protein_polar.workflow import resources, run_orca
 
@@ -31,10 +32,12 @@ def test_local_recovery(active: Run) -> None:
     assert (directory / "attempt_01/orca.out").exists()
     with patch("protein_polar.execution.run_orca") as launch:
         assert result == execute_labels(active, Executor())
-        with pytest.raises(ValueError, match="budget"):
-            execute_labels(active, Executor(), expand=True, budget=1e-9)
+        with pytest.raises(ValueError, match="1 jobs with interrupted attempts"):
+            execute_labels(active, Executor(), expand=True, budget=Budget(10))
+        with pytest.raises(ValueError, match="exceeds --budget-core-hours"):
+            execute_labels(active, Executor(), expand=True, budget=Budget(1e-9, True))
         launch.assert_not_called()
-    result = execute_labels(active, Executor(), expand=True, budget=10)
+    result = execute_labels(active, Executor(), expand=True, budget=Budget(10, True))
     assert result["accepted"] == 20
     assert len(list(rows(active.out / "reserved/manifest.jsonl"))) == 4
     assert read(active.out / "qm/progress.json")["counts"] == {"completed": 20}
@@ -128,3 +131,58 @@ def test_restart_after_submission(active: Run) -> None:
         launch.assert_called_once_with(active.out / "qm" / work[0]["job_id"], 1)
     assert result["accepted"] == 12
     assert result["failed_attempts"] == 1
+
+
+def test_damaged_preflight_is_repaired_after_expansion(active: Run) -> None:
+    execute_labels(active, Executor(), expand=True, budget=Budget(10))
+    manifest = active.out / "qm/round_00.jsonl"
+    original = manifest.read_bytes()
+    with pytest.raises(ValueError, match="already expanded"):
+        label(active)
+
+    work = list(rows(manifest))
+    damaged = work[0]
+    other = next(j for j in work if j["split"] == "validation")
+    for job in (damaged, other):
+        gradient = active.out / "qm" / job["job_id"] / "attempt_00/orca.engrad"
+        gradient.write_text("# truncated")
+    with pytest.raises(ValueError, match="without --expand"):
+        label(active, expand=True, budget=Budget(10))
+    assert label(active)["pending"] == 1
+    with patch("protein_polar.execution.run_orca", wraps=run_orca) as launch:
+        result = execute_labels(active, Executor())
+        launch.assert_called_once_with(active.out / "qm" / damaged["job_id"], 1)
+        assert result["cost"]["preflight_complete"]
+        assert result["accepted"] == 19
+        assert manifest.read_bytes() == original
+        assert (
+            execute_labels(active, Executor(), expand=True, budget=Budget(10))[
+                "accepted"
+            ]
+            == 20
+        )
+        assert launch.call_count == 2
+
+
+def test_slurm_allocation_is_charged_once(active: Run) -> None:
+    with patch(
+        "protein_polar.workflow.subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, "55", ""),
+    ):
+        label(active, submit=True)
+    work = list(rows(active.out / "qm/round_00.jsonl"))
+    for job in work[1:]:
+        run_orca(active.out / "qm" / job["job_id"], 0)
+    # The first task timed out before its worker could write a status. Slurm also
+    # bills the time that the other workers spent outside ORCA.
+    report = "55_0|TIMEOUT|16|900\n" + "\n".join(
+        f"55_{i}|COMPLETED|16|225" for i in range(1, 12)
+    )
+    expected = 4 + 11
+    with patch("protein_polar.workflow.scheduler", side_effect=["", report]):
+        with pytest.raises(ValueError, match="Incomplete reference jobs"):
+            execute_labels(active, Executor(poll=0.001))
+        for _ in range(2):
+            cost = collect(active)["cost"]
+            assert cost["pilot_spent_core_hours"] == pytest.approx(expected)
+            assert cost["jobs_with_unknown_timing"] == 0

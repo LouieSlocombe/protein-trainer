@@ -2,6 +2,7 @@
 
 import math
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import archive
@@ -73,41 +74,60 @@ def stage_job(run: Run, job: Row, *, context: str = "QM") -> list[str] | None:
     return ["python", "-m", "protein_polar.workflow", str(directory), str(attempt)]
 
 
-def _check_budget(
-    run: Run, work: list[Row], round_id: int, budget: float | None
-) -> None:
+@dataclass(frozen=True)
+class Budget:
+    """An approved ceiling for the pilot or for one acquisition round."""
+
+    core_hours: float | None = None
+    accept_unknown: bool = False
+
+    def check(self, estimate: float, unknown: int) -> None:
+        """Compare measured and projected work, never guessing at missing costs."""
+        if unknown and not self.accept_unknown:
+            raise ValueError(
+                f"The cost of {unknown} jobs with interrupted attempts is unknown. "
+                "Review qm/cost.json and the scheduler records, then approve the "
+                "understated forecast with --accept-unknown-costs"
+            )
+        if self.core_hours is None or estimate > self.core_hours:
+            raise ValueError(
+                f"Forecast of {estimate:g} core-hours exceeds --budget-core-hours"
+            )
+
+
+def _check_budget(run: Run, work: list[Row], round_id: int, budget: Budget) -> None:
     """Recheck archived attempts before staging an expansion or round retry."""
-    if budget is None or not math.isfinite(budget) or budget <= 0:
+    ceiling = budget.core_hours
+    if ceiling is None or not math.isfinite(ceiling) or ceiling <= 0:
         raise ValueError("Supply a positive --budget-core-hours")
     if not (run.out / "qm/cost.json").is_file():
         raise ValueError("Collect the preflight before expanding")
     pilot = jobs(run) if round_id else work
     staged = staged_jobs(run, 0, pilot)
-    results = [inspect_job(run, job, []) for job in staged]
-    costs = account(run, results, pilot=pilot)
-    if not costs["preflight_complete"]:
-        raise ValueError("Complete the preflight before approving the expansion budget")
-    estimate = costs["forecast_core_hours"]
     if round_id:
-        current = [inspect_job(run, job, []) for job in work]
-        spent = sum(job["core_hours"] for job in current)
-        remaining = sum(job["status"] != "accepted" for job in current)
-        estimate = spent + costs["mean_core_hours"] * remaining
-    if estimate > budget:
+        staged.extend(work)
+    costs = account(run, [inspect_job(run, job, []) for job in staged], pilot=pilot)
+    if not costs["preflight_complete"]:
         raise ValueError(
-            f"Forecast of {estimate:g} core-hours exceeds --budget-core-hours"
+            "Complete the preflight before approving more work. Run label without "
+            "--expand to finish or repair it"
         )
+    scope = costs["rounds"][str(round_id)] if round_id else costs
+    budget.check(scope["forecast_core_hours"], scope["jobs_with_unknown_timing"])
 
 
 def label(
     run: Run,
     *,
     expand: bool = False,
-    budget: float | None = None,
+    budget: Budget | None = None,
     submit: bool = False,
     round_id: int = 0,
 ) -> Row:
-    """Stage inputs for preflight or an explicitly budgeted expansion."""
+    """Stage inputs for preflight or an explicitly budgeted expansion.
+
+    Without expansion, an expanded pilot only accepts repairs to its preflight.
+    """
     if run.cfg.fixture and submit:
         raise ValueError("Fixture jobs cannot be submitted")
     if not 0 <= round_id <= run.cfg.exploration.max_rounds_before_review:
@@ -117,10 +137,14 @@ def label(
     if round_id or expand:
         if round_id and manifest.exists():
             staged_jobs(run, round_id, work)
-        _check_budget(run, work, round_id, budget)
+        _check_budget(run, work, round_id, budget or Budget())
+        staged = work
     else:
         initial = preflight(work)
-        if manifest.exists() and staged_jobs(run, 0, work) != initial:
+        staged = staged_jobs(run, 0, work) if manifest.exists() else initial
+        if staged != initial and all(
+            inspect_job(run, job, [])["status"] == "accepted" for job in initial
+        ):
             raise ValueError("Pilot already expanded. Use --expand")
         work = initial
     queues: dict[str, list[list[str]]] = defaultdict(list)
@@ -131,7 +155,7 @@ def label(
                 "oversize" if job["oversize"] else f"size_{len(job['species']) // 50}"
             )
             queues[group].append(command)
-    save_rows(manifest, work)
+    save_rows(manifest, staged)
     if run.cfg.fixture:
         return {
             "planned": len(work),
