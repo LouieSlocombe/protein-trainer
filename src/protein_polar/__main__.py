@@ -145,7 +145,11 @@ def _models(cli: argparse.ArgumentParser, stage: str | None) -> None:
         group.add_argument(
             "--model", default="F0", help="Model identifier (default F0)"
         )
-        group.add_argument("--checkpoint", type=Path, help="Trusted model checkpoint")
+        group.add_argument(
+            "--checkpoint",
+            type=Path,
+            help="Trusted checkpoint (default is the training run named --model)",
+        )
         group.add_argument("--head", help="Target head for a multihead checkpoint")
     if stage in {None, "benchmark"}:
         group.add_argument(

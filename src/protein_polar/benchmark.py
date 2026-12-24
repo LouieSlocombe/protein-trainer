@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .storage import Row, Run, checksum, digest, exclusive, read, rows, save, save_rows
+from .training import trained
 from .workflow import batch
 
 EV_KCAL_MOL = 23.06054783
@@ -256,16 +257,20 @@ def benchmark(
         source = {"kind": "imported", "path": str(path), "sha256": checksum(path)}
         return score(run, model, list(rows(path)), source=source)
     records = development(run)
+    if not checkpoint and (weights := trained(run, model)):
+        checkpoint, head = weights[0], head or weights[1]
     if not checkpoint and model not in ("F0", "F0-L"):
-        raise ValueError("Refined predictions require --checkpoint")
+        raise ValueError(
+            "Refined predictions require --checkpoint or the name of a training run"
+        )
     foundation = (
         run.cfg.fit.compare_foundation if model == "F0-L" else run.cfg.fit.foundation
     )
-    weights = str((run.root / checkpoint).resolve()) if checkpoint else foundation
+    location = str((run.root / checkpoint).resolve()) if checkpoint else foundation
     dest = run.out / "runs" / model
     request = {
-        "checkpoint": weights,
-        "sha256": checksum(Path(weights)) if checkpoint else None,
+        "checkpoint": location,
+        "sha256": checksum(Path(location)) if checkpoint else None,
         "head": head,
         "data_hash": digest(records),
     }

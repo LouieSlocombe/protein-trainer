@@ -14,6 +14,7 @@ from .benchmark import development
 from .inference import atoms_for
 from .prepare import prepared
 from .storage import Row, Run, checksum, read, save
+from .training import trained
 from .workflow import batch
 
 
@@ -61,8 +62,12 @@ def export(
     submit: bool,
 ) -> Row:
     """Write a worker request for a trusted checkpoint and one verified head."""
+    if checkpoint is None and (weights := trained(run, model)):
+        checkpoint, head = weights[0], head or weights[1]
     if checkpoint is None:
-        raise ValueError("Export requires --checkpoint")
+        raise ValueError(
+            "Export requires --checkpoint or the name of a training run as --model"
+        )
     source = (run.root / checkpoint).resolve()
     directory = run.out / "models" / model
     cmd = ["turbomace-export", str(source), "-o", str(directory / "model.tmace")]

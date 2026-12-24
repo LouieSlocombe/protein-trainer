@@ -8,6 +8,7 @@ from .benchmark import checked_benchmark, development
 from .boundary import sensitivity
 from .jobs import replacements
 from .storage import Row, Run, digest, read, save, write
+from .training import provenance
 
 PRIMARY = ("gaps", "shift", "core")
 
@@ -207,6 +208,11 @@ def validate(run: Run) -> Row:
             continue
         models[name], errors = benchmark
         residuals[name] = [r for r in errors if r["split"] == "validation"]
+    origins = provenance(run)
+    for record in models.values():
+        weights = record.get("source", {}).get("weights_sha256")
+        if weights in origins:
+            record["training"] = origins[weights]
     if "F0" not in models:
         raise ValueError("Benchmark F0 on the current development data first")
     for name, record in models.items():

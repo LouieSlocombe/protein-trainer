@@ -8,7 +8,6 @@ import argparse
 import json
 import os
 import platform
-import re
 import subprocess
 import time
 from collections.abc import Callable, Iterator
@@ -28,7 +27,8 @@ from protein_polar.export import export, worker
 from protein_polar.fit import fit
 from protein_polar.inference import infer
 from protein_polar.jobs import protocol_id
-from protein_polar.storage import Row, Run, checksum, digest, read, save
+from protein_polar.storage import Row, Run, digest, read, save
+from protein_polar.training import options, outcome
 
 PACKAGES = ("torch", "mace-torch", "graph-longrange", "e3nn", "turbomace", "ase")
 ELEMENTS = {1: -13.6, 6: -1029.0, 7: -1484.0, 8: -2042.0, 11: -4414.0, 17: -12520.0}
@@ -102,19 +102,13 @@ def replay_file(run: Run, path: Path) -> Path:
     return path
 
 
-def options(command: list[str]) -> dict[str, str]:
-    """Split the generated command line into its options."""
-    return dict(item.partition("=")[::2] for item in command[1:])
-
-
 def check_loader(run: Run, folder: Path) -> Row:
     """Compare what MACE reads from the training file with the source records."""
     utils = import_module("mace.data.utils")
     record = read(folder / "training.json")
     # Use the property names passed on the generated command line.
-    names = {k.removeprefix("--"): v for k, v in options(record["command"]).items()}
     keys = utils.update_keyspec_from_kwargs(
-        utils.KeySpecification.from_defaults(), names
+        utils.KeySpecification.from_defaults(), options(record["command"])
     )
     loaded = utils.load_from_xyz(
         str(folder / "train.xyz"), key_specification=keys, head_name="Default"
@@ -140,44 +134,23 @@ def check_loader(run: Run, folder: Path) -> Row:
 
 
 def train(command: list[str], foundation: str, device: str) -> Row:
-    """Run the generated command with only its device and weights exchanged.
-
-    MACE can replace options for some policies, so compare the values it reports.
-    """
-    values = options(command)
-    values.update({"--device": device, "--foundation_model": foundation})
-    folder = Path(values["--work_dir"])
+    """Run the generated command with only its device and weights exchanged."""
+    values = {**options(command), "device": device, "foundation_model": foundation}
+    folder = Path(values["work_dir"])
     log = folder / "training.log"
     with log.open("w") as stream:
         subprocess.run(  # noqa: S603
-            [command[0], *(f"{k}={v}" if v else k for k, v in values.items())],
+            [command[0], *(f"--{k}={v}" if v else f"--{k}" for k, v in values.items())],
             check=True,
             stdout=stream,
             stderr=subprocess.STDOUT,
         )
-    text = log.read_text()
-    effective = {}
-    for name, pattern in (
-        ("--lr", r"INFO: Learning rate: ([\d.e-]+)"),
-        ("--ema_decay", r"Moving Average with decay: ([\d.e-]+)"),
-    ):
-        found = re.search(pattern, text)
-        if not found or not np.isclose(float(found[1]), float(values[name])):
-            raise ValueError(f"MACE did not use {name}={values[name]}. Inspect {log}")
-        effective[name.removeprefix("--")] = float(found[1])
-    losses = re.findall(r"INFO: (\w+Loss\(.*\))", text)
-    heads = re.findall(r"INFO: Using heads: (.*)", text)
-    model = folder / "models" / f"{values['--name']}.model"
-    return {
-        **effective,
-        "loss": losses[0],
-        "heads": heads[0],
-        "model": str(model),
-        "sha256": checksum(model),
-    }
+    return outcome(folder)
 
 
-def score(run: Run, name: str, checkpoint: Path | None, head: str | None) -> Row:
+def score(
+    run: Run, name: str, checkpoint: Path | None = None, head: str | None = None
+) -> Row:
     """Stage and run the production inference worker."""
     benchmark(run, name, None, checkpoint, False, head)
     folder = run.out / "runs" / name
@@ -192,21 +165,22 @@ def score(run: Run, name: str, checkpoint: Path | None, head: str | None) -> Row
     }
 
 
-def separate_heads(run: Run, checkpoint: Path) -> Row:
+def separate_heads(run: Run, name: str) -> Row:
     """Require the replay head to answer differently from the target head."""
+    checkpoint = run.out / f"runs/{name}/models/{name}.model"
     score(run, "check_replay_head", checkpoint, "pt_head")
     hashes = {
-        name: read(run.out / "runs" / name / "metrics.json")["prediction_hash"]
-        for name in ("check_multihead", "check_replay_head")
+        model: read(run.out / "runs" / model / "metrics.json")["prediction_hash"]
+        for model in (name, "check_replay_head")
     }
     if len(set(hashes.values())) != 2:
         raise ValueError("Both heads return the same predictions")
     return hashes
 
 
-def exported(run: Run, name: str, checkpoint: Path, head: str | None) -> Row:
+def exported(run: Run, name: str) -> Row:
     """Export with the production worker and keep its numerical comparison."""
-    export(run, name, checkpoint, head, False, False)
+    export(run, name, None, None, False, False)
     folder = run.out / "models" / name
     worker(folder)
     return read(folder / "agreement.json")
@@ -292,21 +266,21 @@ def main() -> None:
         checkpoint = out / "tiny.model"
         tiny_model(checkpoint)
     foundation = args.foundation or str(checkpoint)
-    report.step("F0", score, run, "F0", checkpoint, None)
+    report.step("F0", score, run, "F0", checkpoint)
 
     replay = replay_file(run, out / "independent.xyz")
-    for policy, head in (("target", None), ("mixed", None), ("multihead", "Default")):
+    for policy in ("target", "mixed", "multihead"):
         source = None if policy == "target" else replay
-        command = fit(run, policy, source, smoke=True)["commands"][0]
+        staged = fit(run, policy, source, smoke=True)
+        command, name = staged["commands"][0], staged["models"][0]
         if policy == "target":
-            folder = Path(options(command)["--work_dir"])
-            report.step("target_loader", check_loader, run, folder)
-        fitted = report.step(f"{policy}_train", train, command, foundation, args.device)
-        model = Path(fitted["model"])
-        report.step(f"{policy}_reload", score, run, f"check_{policy}", model, head)
+            report.step("target_loader", check_loader, run, run.out / "runs" / name)
+        report.step(f"{policy}_train", train, command, foundation, args.device)
+        # The production stages find the weights and head by the name of the run.
+        report.step(f"{policy}_reload", score, run, name)
         if policy == "multihead":
-            report.step("multihead_heads", separate_heads, run, model)
-        report.step(f"{policy}_export", exported, run, f"check_{policy}", model, head)
+            report.step("multihead_heads", separate_heads, run, name)
+        report.step(f"{policy}_export", exported, run, name)
     print(json.dumps(report.data, indent=2))
 
 

@@ -221,6 +221,7 @@ def fit(
         raise ValueError(f"Need {count} independent replay samples")
     variant = "F1" if policy == "target" else f"F2_{policy}"
     commands = []
+    names = []
     for seed in cfg.member_seeds if committee else cfg.member_seeds[:1]:
         rng = np.random.default_rng(seed)
         target = bootstrap(train, rng) if committee else train.copy()
@@ -257,6 +258,8 @@ def fit(
             },
         )
         commands.append(command)
+        names.append(name)
+    summary = {"variant": variant, "models": names}
     if run.cfg.fixture and not submit:
-        return {"variant": variant, "commands": commands, "synthetic": True}
-    return {"variant": variant, **batch(run, variant, commands, submit)}
+        return {**summary, "commands": commands, "synthetic": True}
+    return {**summary, **batch(run, variant, commands, submit)}
