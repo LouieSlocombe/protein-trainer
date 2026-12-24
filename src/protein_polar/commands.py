@@ -18,6 +18,8 @@ from .collect import collect
 from .config import NAME_PATTERN, Source
 from .demo import demo
 from .dynamics import dynamics
+from .ensemble import observe
+from .evaluate import evaluate
 from .execution import SLURM_COMMANDS, Executor, execute_labels
 from .explore import explore
 from .export import export
@@ -106,6 +108,7 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
         "export": 1,
         "check-forces": 2 * len(STEPS_A) * args.atoms + 1,
         "dynamics": counts["train"] and len(run.cfg.sampling.split_by_replica["train"]),
+        "evaluate": 2,
         "explore": 0 if args.acquire else len(args.members),
     }
 
@@ -191,18 +194,24 @@ def validate_options(run: Run, args: argparse.Namespace) -> None:
         raise ValueError("Seed must be nonnegative")
     if args.submit and args.stage not in JOB_STAGES:
         raise ValueError("--submit is only valid for job stages")
-    if args.execute_local and args.stage not in {"run", "label"}:
-        raise ValueError("--execute-local requires run or label")
-    if args.expand and args.stage not in {"run", "label"}:
-        raise ValueError("--expand requires run or label")
+    for given, names, stages in (
+        (args.execute_local, "--execute-local requires", ("run", "label")),
+        (args.expand, "--expand requires", ("run", "label")),
+        (args.round, "--round requires", ("label", "replace", "explore")),
+        (args.family or args.reason, "--family and --reason require", ("replace",)),
+        (args.job, "--job requires", ("check-forces",)),
+        (
+            args.plan or args.open_blind_set,
+            "--plan and --open-blind-set require",
+            ("evaluate",),
+        ),
+    ):
+        if given and args.stage not in stages:
+            raise ValueError(f"{names} {' or '.join(stages)}")
     if args.accept_unknown_costs and args.budget_core_hours is None:
         raise ValueError("--accept-unknown-costs requires --budget-core-hours")
-    if args.round and args.stage not in {"label", "replace", "explore"}:
-        raise ValueError("--round requires label, replace or explore")
-    if (args.family or args.reason) and args.stage != "replace":
-        raise ValueError("--family and --reason require replace")
-    if args.job and args.stage != "check-forces":
-        raise ValueError("--job requires check-forces")
+    if args.stage == "evaluate" and not (args.plan or args.dry_run):
+        raise ValueError("evaluate requires --plan")
     if not 0 <= args.round <= run.cfg.exploration.max_rounds_before_review:
         raise ValueError("Round outside configured review window")
     if args.workers < 1 or (args.submit and args.workers != 1):
@@ -214,9 +223,8 @@ def validate_options(run: Run, args: argparse.Namespace) -> None:
     budget = args.budget_core_hours
     if budget is not None and (not math.isfinite(budget) or budget <= 0):
         raise ValueError("--budget-core-hours must be finite and positive")
-    if any(
-        not re.fullmatch(NAME_PATTERN, name) for name in [args.model, *args.members]
-    ):
+    models = [args.model, args.ensemble, *args.members]
+    if not all(re.fullmatch(NAME_PATTERN, name) for name in models):
         raise ValueError("Invalid model identifier")
     if args.submit and (args.predictions or args.acquire):
         raise ValueError("--submit cannot be combined with --predictions or --acquire")
@@ -253,6 +261,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
             replace, family_id=args.family, reason=args.reason, round_id=args.round
         ),
         "check-forces": partial(check_forces, job_id=args.job, atoms=args.atoms),
+        "observe": partial(observe, name=args.ensemble),
         "collect": collect,
         "validate": validate,
     }
@@ -290,6 +299,8 @@ def model_stage(run: Run, args: argparse.Namespace) -> Row:
         )
     if args.stage == "dynamics":
         return dynamics(run, args.model, args.submit)
+    if args.stage == "evaluate":
+        return evaluate(run, args.plan, args.open_blind_set, args.submit)
     if args.stage == "explore":
         return explore(
             run,

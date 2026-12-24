@@ -43,9 +43,19 @@ STAGES = {
     "fit": Stage("Stage training jobs", "benchmark", "runs/"),
     "export": Stage("Stage a model export", "fit", "models/"),
     "dynamics": Stage("Run short trials of an exported model", "export", "dynamics/"),
+    "observe": Stage(
+        "Summarize the observables of one ensemble",
+        "sample or dynamics",
+        "observables/",
+    ),
     "explore": Stage("Rescore or acquire training families", "export", "rounds/"),
     "validate": Stage(
         "Write the development report", "benchmark", "reports/decision.md"
+    ),
+    "evaluate": Stage(
+        "Freeze and run the final evaluation once",
+        "a completed evaluation plan",
+        "evaluation/report.md",
     ),
     "demo": Stage(
         "Run the synthetic CPU example", "bundled fixtures", "reports/decision.md"
@@ -61,6 +71,7 @@ JOB_STAGES = {
     "export",
     "dynamics",
     "explore",
+    "evaluate",
 }
 
 # Discovery's site names distinguish interactions that share a pilot quota.

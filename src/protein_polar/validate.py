@@ -7,6 +7,7 @@ import numpy as np
 from .benchmark import checked_benchmark, development
 from .boundary import sensitivity
 from .dynamics import stability
+from .ensemble import ensembles, table
 from .forces import force_checks
 from .jobs import replacements
 from .storage import Row, Run, digest, read, save, write
@@ -140,6 +141,12 @@ def markdown(report: Row) -> str:
     frames = report["parents"]
     family_unit = "family" if families == 1 else "families"
     frame_unit = "frame" if frames == 1 else "frames"
+    blind = (
+        f"The blind set was opened on {report['blind_opened']}. Later models need a "
+        "new one."
+        if report["blind_opened"]
+        else "Blind evaluation remains deferred."
+    )
     lines = ["# Development comparison", ""]
     if report["fixture"]:
         lines.extend(
@@ -152,7 +159,7 @@ def markdown(report: Row) -> str:
         [
             (
                 f"Compared {families} validation {family_unit} from "
-                f"{frames} source {frame_unit}. Blind evaluation remains deferred. "
+                f"{frames} source {frame_unit}. {blind} "
                 "This report makes no deployment decision."
             ),
             "",
@@ -196,6 +203,22 @@ def markdown(report: Row) -> str:
                     lo, hi = data["intervals"][key]["improvement_95"]
                     parts.append(f"{key} [{lo:.4f}, {hi:.4f}]")
                 lines.append(f"- {name} " + ", ".join(parts))
+    if report["observables"]:
+        lines.extend(
+            [
+                "",
+                "## Ensemble observables",
+                "",
+                *table(report["observables"]),
+                "",
+                (
+                    "Means and 95% intervals treat replicas as independent. An "
+                    "observable is inconclusive with too few replicas or decorrelated "
+                    "frames. See observables in metrics.json for side chains and "
+                    "residue fluctuations."
+                ),
+            ]
+        )
     lines.extend(
         [
             "",
@@ -250,9 +273,12 @@ def validate(run: Run) -> Row:
         record["assessment"] = interpretation(
             record["validation"], limits, comparison, name == "F0"
         )
+    opened = run.out / "evaluation/opened.json"
     report = {
         "scope": "development_only",
         "blind_evaluated": False,
+        "blind_opened": read(opened)["opened"] if opened.is_file() else None,
+        "observables": ensembles(run),
         "fixture": run.cfg.fixture,
         "limits": limits,
         "models": models,

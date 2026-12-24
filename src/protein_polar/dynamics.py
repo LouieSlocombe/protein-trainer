@@ -307,13 +307,16 @@ def trial_results(run: Run, model: str) -> dict[str, Row | None]:
     }
 
 
-def trial_frames(run: Run, model: str, replica: int) -> Iterator[Row]:
-    """Stream verified frames, followed by any precursors of an instability."""
+def trial_frames(
+    run: Run, model: str, replica: int, *, precursors: bool = True
+) -> Iterator[Row]:
+    """Stream verified frames, by default after any precursors of an instability."""
     if not run.complete(f"dynamics_{model}_{replica}"):
         raise ValueError(f"Finish the {model} trial from replica {replica} first")
     folder = run.out / "dynamics" / model / str(replica)
     seen = set()
-    for name in ("precursors.jsonl", "frames.jsonl"):
+    names = ("precursors.jsonl", "frames.jsonl")
+    for name in names if precursors else names[1:]:
         path = folder / name
         for row in rows(path) if path.is_file() else ():
             if row["frame_id"] not in seen:

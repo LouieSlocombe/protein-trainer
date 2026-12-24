@@ -9,19 +9,30 @@ from .geometry import Array, dihedrals, torsions
 from .storage import Row
 
 
-def backbone(state: Row) -> list[list[int]]:
-    """List every phi and psi quartet of the prepared system."""
+def residue_torsions(state: Row) -> list[dict[str, list[int]]]:
+    """Find the named torsions of every group in the prepared system."""
     touching = defaultdict(list)
     for bond in state["bonds"]:
         for atom in bond:
             touching[atom].append(bond)
-    quartets: list[list[int]] = []
+    result = []
     for group in state["groups"]:
         atoms = group["atoms"]
-        bonds = [bond for name in ("N", "C") for bond in touching[atoms.get(name)]]
-        angles = torsions(atoms, bonds, state["elements"])
-        quartets.extend(angles[name] for name in ("phi", "psi") if name in angles)
-    return quartets
+        bonds = [
+            bond for name in ("N", "C", "CB") for bond in touching[atoms.get(name)]
+        ]
+        result.append(torsions(atoms, bonds, state["elements"]))
+    return result
+
+
+def backbone(state: Row) -> list[list[int]]:
+    """List every phi and psi quartet of the prepared system."""
+    return [
+        angles[name]
+        for angles in residue_torsions(state)
+        for name in ("phi", "psi")
+        if name in angles
+    ]
 
 
 def encode(frame: Row, quartets: list[list[int]]) -> Array:

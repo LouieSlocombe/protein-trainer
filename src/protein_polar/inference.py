@@ -44,20 +44,13 @@ def resolve_weights(dest: Path, request: Row, key: str) -> Row:
     return weights
 
 
-def infer(out: Path, model: str, request_hash: str | None = None) -> None:
-    """Score a trusted local checkpoint or named foundation with mace-torch."""
-    run = Run.from_manifest(out)
-    jobs = development(run)
-    dest = out / "runs" / model
-    req = inference_request(dest, digest(jobs), request_hash)
-    key = digest(req)
-    weights = resolve_weights(dest, req, key)
-    device = os.getenv("POLAR_DEVICE", "cuda")
+def predict(weights: str, head: str | None, jobs: list[Row]) -> list[Row]:
+    """Evaluate finite clusters in double precision with mace-torch."""
     calc = import_module("mace.calculators").mace_polar(
-        model=weights["path"],
-        device=device,
+        model=weights,
+        device=os.getenv("POLAR_DEVICE", "cuda"),
         default_dtype="float64",
-        **({"head": req["head"]} if req["head"] else {}),
+        **({"head": head} if head else {}),
     )
     predictions = []
     for job in jobs:
@@ -71,11 +64,27 @@ def infer(out: Path, model: str, request_hash: str | None = None) -> None:
                 "forces_eV_A": atoms.get_forces().tolist(),
             }
         )
+    return predictions
+
+
+def infer(out: Path, model: str, request_hash: str | None = None) -> None:
+    """Score a trusted local checkpoint or named foundation with mace-torch."""
+    run = Run.from_manifest(out)
+    jobs = development(run)
+    dest = out / "runs" / model
+    req = inference_request(dest, digest(jobs), request_hash)
+    key = digest(req)
+    weights = resolve_weights(dest, req, key)
+    predictions = predict(weights["path"], req["head"], jobs)
     source = {"kind": "inference", "weights_sha256": weights["sha256"]}
     score(run, model, predictions, source=source, request_hash=key)
     save(
         dest / "software.json",
-        {"device": device, "mace": version("mace-torch"), "torch": version("torch")},
+        {
+            "device": os.getenv("POLAR_DEVICE", "cuda"),
+            "mace": version("mace-torch"),
+            "torch": version("torch"),
+        },
     )
 
 

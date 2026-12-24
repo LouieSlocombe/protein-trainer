@@ -62,6 +62,7 @@ where = ["src"]
 [tool.setuptools.data-files]
 "share/protein-polar/config" = [
   "config/demo.yaml",
+  "config/evaluation.yaml",
   "config/protein.yaml",
   "config/smoke.yaml",
 ]

@@ -118,6 +118,27 @@ def _force_check(cli: argparse.ArgumentParser) -> None:
     )
 
 
+def _observables(cli: argparse.ArgumentParser) -> None:
+    group = cli.add_argument_group("observables")
+    group.add_argument(
+        "--ensemble",
+        default="classical",
+        help="Model with finished trials (default classical for the replicas)",
+    )
+
+
+def _evaluation(cli: argparse.ArgumentParser) -> None:
+    group = cli.add_argument_group("final evaluation")
+    group.add_argument(
+        "--plan", type=Path, help="Completed copy of config/evaluation.yaml"
+    )
+    group.add_argument(
+        "--open-blind-set",
+        metavar="FROZEN_ID",
+        help="Authorize the single use of the reserved labels for this frozen plan",
+    )
+
+
 def _scans(cli: argparse.ArgumentParser, stage: str | None) -> None:
     group = cli.add_argument_group("geodesic scans")
     group.add_argument(
@@ -220,6 +241,10 @@ def _options(cli: argparse.ArgumentParser, stage: str | None = None) -> None:
         _replacement(cli, stage)
     if stage in {None, "check-forces"}:
         _force_check(cli)
+    if stage in {None, "observe"}:
+        _observables(cli)
+    if stage in {None, "evaluate"}:
+        _evaluation(cli)
     if stage in {None, "scan", "collect-scan"}:
         _scans(cli, stage)
     if stage in {None, "benchmark", "fit", "export", "dynamics", "explore"}:

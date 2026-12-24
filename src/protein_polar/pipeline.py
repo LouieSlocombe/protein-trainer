@@ -31,11 +31,18 @@ def initialize(run: Run, command: str) -> None:
 
     # Legacy standalone runs can lack receipts. Only producers seal new files.
     # The full pipeline verifies each stage as it reaches it.
-    selection = command in {"label", "check-forces", "replace", "collect", "explore"}
+    selection = command in {
+        "label",
+        "check-forces",
+        "replace",
+        "collect",
+        "explore",
+        "evaluate",
+    }
     fragments = selection or command == "select"
     if (
         fragments
-        or command in {"fragment", "scan", "export", "dynamics"}
+        or command in {"fragment", "scan", "export", "dynamics", "observe"}
         or (command == "sample" and not run.cfg.source)
     ):
         run.complete("solvation" if run.cfg.source else "prepared")
