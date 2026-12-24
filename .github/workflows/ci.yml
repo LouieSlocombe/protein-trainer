@@ -21,7 +21,8 @@ env:
 jobs:
   check:
     name: Lint, test and build
-    runs-on: ubuntu-latest
+    # Newer images no longer include Conda.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -53,7 +54,8 @@ jobs:
   # with the pip installation route.
   python:
     name: Python ${{ matrix.python }}
-    runs-on: ubuntu-latest
+    # Newer images no longer include Conda.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
