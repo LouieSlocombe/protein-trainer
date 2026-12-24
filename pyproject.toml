@@ -142,6 +142,7 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+"build_tools/**" = ["INP001"]  # standalone scripts
 "tests/**" = [
   "D1",      # docstrings are welcome in tests but not required
   "INP001",  # pytest's importlib mode does not need tests/__init__.py
@@ -159,7 +160,7 @@ max-returns = 8
 
 [tool.mypy]
 untyped_calls_exclude = ["ase"]
-files = ["src", "tests"]
+files = ["src", "tests", "build_tools"]
 python_version = "3.12"
 strict = true
 warn_unreachable = true

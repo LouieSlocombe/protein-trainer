@@ -317,6 +317,8 @@ def test_replay_and_training(pilot: Run) -> None:
     assert "--multiheads_finetuning=True" in multi
     assert "--multiheads_finetuning=False" in mixed
     assert "--lr=0.0001" in mixed
+    assert "--loss=weighted" in mixed
+    assert {"--loss=universal", "--force_mh_ft_lr=True"} <= set(multi)
     files = []
     for cmd, count in ((mixed, 16), (multi, 12)):
         folder = Path(

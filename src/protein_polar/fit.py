@@ -173,7 +173,13 @@ def training_command(
         "device": "cuda",
     }
     if policy == "multihead":
-        options["pt_train_file"] = folder / "replay.xyz"
+        # MACE always uses its universal Huber loss here. Without the last flag it
+        # also replaces the requested learning rate and averaging decay.
+        options.update(
+            pt_train_file=folder / "replay.xyz",
+            loss="universal",
+            force_mh_ft_lr=True,
+        )
     return [
         "mace_run_train",
         *(f"--{k}={v}" for k, v in options.items()),
