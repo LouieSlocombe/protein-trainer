@@ -53,8 +53,7 @@ AGENTS.md
 /reports/
 /selection/
 /system/
-/inputs/*
-!/inputs/state.example.yaml
+/inputs/
 *.model
 *.tmace
 *.chk

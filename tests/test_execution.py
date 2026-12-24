@@ -5,7 +5,8 @@ from unittest.mock import patch
 import pytest
 
 from protein_polar.execution import Executor, execute_labels
-from protein_polar.label import jobs, label
+from protein_polar.jobs import jobs
+from protein_polar.label import label
 from protein_polar.storage import Run, read, rows
 from protein_polar.workflow import resources, run_orca
 

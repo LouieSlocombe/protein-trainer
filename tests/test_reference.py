@@ -9,7 +9,8 @@ from ase.io import iread
 
 from protein_polar.collect import collect
 from protein_polar.demo import demo, fixture_batch, fixture_output, harmonic
-from protein_polar.label import attempt_number, jobs, label
+from protein_polar.jobs import jobs
+from protein_polar.label import attempt_number, label
 from protein_polar.orca import (
     BOHR_A,
     HARTREE_EV,

@@ -9,7 +9,8 @@ from pathlib import Path
 from .collect import inspect_job
 from .execution import recover
 from .geometry import GEOMETRY_FIELDS, geometry_hash
-from .label import protocol_id, stage_job
+from .jobs import protocol_id
+from .label import stage_job
 from .storage import Row, Run, digest, rows, save_rows, write
 from .workflow import batch, orca_ranks
 
