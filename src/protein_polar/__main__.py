@@ -172,7 +172,7 @@ def _scans(cli: argparse.ArgumentParser, stage: str | None) -> None:
 
 def _models(cli: argparse.ArgumentParser, stage: str | None) -> None:
     group = cli.add_argument_group("models and training")
-    if stage in {None, "benchmark", "export", "dynamics"}:
+    if stage in {None, "benchmark", "export", "dynamics", "bundle"}:
         group.add_argument(
             "--model", default="F0", help="Model identifier (default F0)"
         )
@@ -192,6 +192,10 @@ def _models(cli: argparse.ArgumentParser, stage: str | None) -> None:
             "--include-pair-repulsion",
             action="store_true",
             help="Include pair repulsion in the export",
+        )
+    if stage in {None, "bundle"}:
+        group.add_argument(
+            "--terms", type=Path, help="Completed copy of config/release.yaml"
         )
     if stage in {None, "fit"}:
         group.add_argument(
@@ -247,7 +251,15 @@ def _options(cli: argparse.ArgumentParser, stage: str | None = None) -> None:
         _evaluation(cli)
     if stage in {None, "scan", "collect-scan"}:
         _scans(cli, stage)
-    if stage in {None, "benchmark", "fit", "export", "dynamics", "explore"}:
+    if stage in {
+        None,
+        "benchmark",
+        "fit",
+        "export",
+        "dynamics",
+        "explore",
+        "bundle",
+    }:
         _models(cli, stage)
 
 

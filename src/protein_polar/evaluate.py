@@ -5,16 +5,15 @@ import sys
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Literal, Self
 
 import numpy as np
-import yaml
 from pydantic import Field, NonNegativeFloat, model_validator
 
 from .benchmark import aligned, checked_benchmark, development, errors, summarize
 from .boundary import sensitivity
 from .collect import inspect_job
-from .config import Name, Schema
+from .config import Name, Schema, decided
 from .decorrelation import inefficiency
 from .dynamics import trial_results
 from .ensemble import CLASSICAL, chi1_series, ensembles, one_hot
@@ -82,23 +81,10 @@ class Plan(Schema):
     @classmethod
     def load(cls, path: Path) -> Self:
         """Name every decision that is still open."""
-        data = yaml.safe_load(path.read_text())
-        if missing := sorted(_open(data)):
-            raise ValueError(f"Decide on {', '.join(missing)} in {path}")
-        plan = cls.model_validate(data)
+        plan = cls.model_validate(decided(path))
         if plan.candidate == FOUNDATION:
             raise ValueError("The candidate must be a refined model")
         return plan
-
-
-def _open(value: Any, name: str = "") -> list[str]:
-    """List the null entries of a nested mapping."""
-    if value is None:
-        return [name or "the plan"]
-    if isinstance(value, dict):
-        prefix = name + "." if name else ""
-        return [entry for k, v in value.items() for entry in _open(v, f"{prefix}{k}")]
-    return []
 
 
 def model_identity(run: Run, name: str, data_hash: str) -> Row:

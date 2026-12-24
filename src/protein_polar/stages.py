@@ -57,6 +57,11 @@ STAGES = {
         "a completed evaluation plan",
         "evaluation/report.md",
     ),
+    "bundle": Stage(
+        "Archive one verified model with its evidence",
+        "benchmark and export",
+        "release/",
+    ),
     "demo": Stage(
         "Run the synthetic CPU example", "bundled fixtures", "reports/decision.md"
     ),

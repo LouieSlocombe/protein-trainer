@@ -1,13 +1,21 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
+from ase import Atoms
 
+from protein_polar.benchmark import benchmark
 from protein_polar.config import Source
-from protein_polar.export import export, verified_model, worker
+from protein_polar.demo import demo
+from protein_polar.dynamics import dynamics, simulate_trial, start_frame
+from protein_polar.ensemble import observe
+from protein_polar.export import export, periodic, verified_model, worker
 from protein_polar.fragment import fragment
-from protein_polar.prepare import prepare
+from protein_polar.inference import infer
+from protein_polar.prepare import prepare, prepared
 from protein_polar.sample import sample
 from protein_polar.select import select
 from protein_polar.solvate import solvate
@@ -91,3 +99,47 @@ def mock_export() -> Callable[[Run, str], Path]:
         return directory
 
     return mocked
+
+
+@pytest.fixture
+def mace() -> Iterator[MagicMock]:
+    """Answer inference with zeros in place of a real checkpoint."""
+    with (
+        patch("protein_polar.inference.import_module") as loader,
+        patch("protein_polar.inference.version", return_value="fixture"),
+    ):
+        calc = loader.return_value.mace_polar.return_value
+        calc.get_potential_energy.return_value = 0.0
+        calc.get_forces.side_effect = lambda atoms: np.zeros_like(atoms.positions)
+        yield calc
+
+
+@pytest.fixture
+def study(run: Run, mace: MagicMock, mock_export: Callable[[Run, str], Path]) -> Run:
+    """Complete every development stage for a foundation and one candidate."""
+    run.cfg.exploration.pilot_steps_per_replica = 80
+    run.cfg.exploration.rescore_stride_steps = 20
+    run.cfg.exploration.drift_steps = 20
+    demo(run)
+
+    def springs(origin: np.ndarray) -> MagicMock:
+        def compute(atoms: Atoms, **_: bool) -> dict[str, Any]:
+            delta = atoms.positions - origin
+            return {"energy": 2.5 * np.sum(delta**2), "forces": -5 * delta}
+
+        return MagicMock(**{"compute.side_effect": compute})
+
+    for name in ("F0", "F1"):
+        mock_export(run, name)
+        benchmark(run, name, None, run.out / f"{name}.model", False, "target")
+        infer(run.out, name)
+        dynamics(run, name, False)
+        for replica in run.cfg.sampling.split_by_replica["train"]:
+            case = periodic(prepared(run), start_frame(run, replica))
+            model = springs(np.array(case["pos"]))
+            with patch("protein_polar.dynamics.load_model", return_value=model):
+                simulate_trial(run, name, replica)
+        observe(run, name)
+    observe(run, "classical")
+    mace.get_forces.reset_mock()
+    return run

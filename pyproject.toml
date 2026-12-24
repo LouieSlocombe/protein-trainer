@@ -64,6 +64,7 @@ where = ["src"]
   "config/demo.yaml",
   "config/evaluation.yaml",
   "config/protein.yaml",
+  "config/release.yaml",
   "config/smoke.yaml",
 ]
 "share/protein-polar/tests/fixtures" = [

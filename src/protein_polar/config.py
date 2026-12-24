@@ -2,7 +2,7 @@
 
 from math import isclose
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import yaml
 from pydantic import (
@@ -276,3 +276,20 @@ class Experiment(Schema):
     def read(cls, path: Path) -> Self:
         """Read a complete experiment from YAML."""
         return cls.model_validate(yaml.safe_load(path.read_text()))
+
+
+def decided(path: Path) -> Any:
+    """Read a template and name every entry that its user has not filled in."""
+
+    def unset(value: Any, name: str) -> list[str]:
+        if value is None:
+            return [name or "every entry"]
+        if not isinstance(value, dict):
+            return []
+        prefix = name + "." if name else ""
+        return [entry for k, v in value.items() for entry in unset(v, f"{prefix}{k}")]
+
+    data = yaml.safe_load(path.read_text())
+    if missing := sorted(unset(data, "")):
+        raise ValueError(f"Decide on {', '.join(missing)} in {path}")
+    return data

@@ -14,6 +14,7 @@ import yaml
 from openmm import OpenMMException
 
 from .benchmark import benchmark
+from .bundle import pack
 from .collect import collect
 from .config import NAME_PATTERN, Source
 from .demo import demo
@@ -200,6 +201,7 @@ def validate_options(run: Run, args: argparse.Namespace) -> None:
         (args.round, "--round requires", ("label", "replace", "explore")),
         (args.family or args.reason, "--family and --reason require", ("replace",)),
         (args.job, "--job requires", ("check-forces",)),
+        (args.terms, "--terms requires", ("bundle",)),
         (
             args.plan or args.open_blind_set,
             "--plan and --open-blind-set require",
@@ -212,6 +214,8 @@ def validate_options(run: Run, args: argparse.Namespace) -> None:
         raise ValueError("--accept-unknown-costs requires --budget-core-hours")
     if args.stage == "evaluate" and not (args.plan or args.dry_run):
         raise ValueError("evaluate requires --plan")
+    if args.stage == "bundle" and not (args.terms or args.dry_run):
+        raise ValueError("bundle requires --terms")
     if not 0 <= args.round <= run.cfg.exploration.max_rounds_before_review:
         raise ValueError("Round outside configured review window")
     if args.workers < 1 or (args.submit and args.workers != 1):
@@ -262,6 +266,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         ),
         "check-forces": partial(check_forces, job_id=args.job, atoms=args.atoms),
         "observe": partial(observe, name=args.ensemble),
+        "bundle": partial(pack, model=args.model, terms_path=args.terms),
         "collect": collect,
         "validate": validate,
     }

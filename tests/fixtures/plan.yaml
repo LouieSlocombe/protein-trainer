@@ -1,0 +1,19 @@
+# Imaginary decisions for the synthetic demonstration.
+schema_version: 1
+candidate: F1
+scope: Side chains of the demonstration peptide
+limitations: Synthetic labels and springs in place of a model
+primary_observable: chi1_populations
+reference:
+  source: An imaginary measurement
+  uncertainty: 0.02
+  populations:
+    SER2:
+    - 0.2
+    - 0.7
+    - 0.1
+tolerances:
+  primary_deviation: 0.1
+  boundary_sensitive_fraction: 0.5
+critical_classes:
+  hydration: 0.1
