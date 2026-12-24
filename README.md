@@ -45,13 +45,19 @@ Use a new run directory if the input files, settings or seed change.
 
 - Standalone commands and `run` share stage checks under `checks/`. Keep
   checked files inside the run directory. Older outputs without checks
-  cannot be verified retroactively. Each accepted reference attempt now
-  has an `accepted.json` checksum record. For older attempts the first
-  successful inspection establishes the baseline.
-- Fresh selections can differ from earlier versions. The selector uses
-  stable per-class random draws, matches controls to the final quotas and
-  measures water and ion contacts against their partners. Use a fresh run
+  cannot be verified retroactively. Each finished reference attempt now
+  has a `completed.json` checksum record. Older accepted attempts keep the
+  baseline in `accepted.json`. An attempt that changed afterwards is
+  quarantined, kept as evidence and repeated within the retry limit.
+- Changed code or dependencies are appended to `software.jsonl` when a run
+  resumes. `run.json` keeps the original environment and the development
+  report lists all of them.
+- The selection descriptor now measures φ, ψ, χ1, the named contact, water
+  orientation and the nearest other solvent. Selections made with the earlier
+  definition cannot be staged or extended. Rounds that already have a manifest
+  under `qm/` can still be finished and collected. Otherwise use a fresh run
   directory to regenerate fragments and selections together.
+- Preflight manifests from earlier versions keep their original families.
 - Regenerate old inference launchers with `protein-polar benchmark`. Each
   launcher now identifies a specific request. Keep local checkpoint files
   accessible for verification. A new request under an existing model name
@@ -137,6 +143,9 @@ A failed stage leaves its inputs and diagnostics available for inspection.
   `shortfall: redistribute` fills shortages within the same replica. Set
   `shortfall: error` for strict quotas. Insufficient total candidates still
   stop the run. Oversized complete fragments retain a separate job queue.
+  `fragments/decorrelation.json` estimates the effective number of independent
+  frames per replica from the backbone torsions. Values far below the number
+  of selected families mean that the families repeat the same information.
 
 ## Prepared input contract
 
@@ -180,7 +189,10 @@ an analytical harmonic gradient. These labels, predictions and timings are
 artificial. The demo never launches ORCA, MACE training, GPU jobs or Slurm.
 
 After selection, `protein-polar label` stages inputs for up to three training
-families and writes local and Slurm launchers under `workflow/`. The default
+families and writes local and Slurm launchers under `workflow/`. The families
+cover different fragment classes first and then the range of fragment sizes.
+`qm/preflight.json` lists the classes that are not covered and the pilot jobs
+whose costs would be extrapolated. The default
 reference uses ORCA 6. For ORCA 7, set `orca_major: 7` under `reference` in
 your YAML before starting a new run. This changes the protocol and job IDs.
 Collection rejects logs from a different major version. See the
@@ -213,10 +225,14 @@ Repeat the same command after interruption. The controller checks submission
 receipts and finished array tasks before launching more work. If a submission
 has no confirmed job ID, reconcile `workflow/*/submitting.json` with the queue
 before resuming. Review `qm/progress.json`, the raw attempts, `qm/quarantine.jsonl`
-and `qm/cost.json`. Incomplete attempts with no timing are flagged and their
-cost is unknown. An interrupted or truncated job can retry within the configured
+and `qm/cost.json`. An interrupted or truncated job can retry within the configured
 limit. A protocol mismatch, failed SCF or stale coordinates require investigation.
 Use `protein-polar collect` to recheck archived results without launching work.
+
+Each attempt records its host and Slurm task in `started.json`. A controller on
+another host asks the scheduler whether that task has ended before it repeats
+the calculation. If it cannot tell, it stops and names the file to delete once
+you have confirmed that the worker is gone.
 
 Only complete families enter `data/train.xyz` and `data/valid.xyz`. The pilot
 includes the first 12 accepted jobs. Explicit expansion stages the other 228
@@ -224,10 +240,35 @@ under the default configuration. The 48 blind labels and their manifest stay
 under `reserved/`. No blind scoring command is provided. The cost forecast
 uses means per 50 atoms and the overall mean for unmeasured bins. Review
 those extrapolations before expansion. Staging rechecks the preflight against
-the archived attempts. For acquisition rounds, the budget includes measured
-spending on the round, including failures, plus the forecast for remaining
-jobs. Unknown timings can leave costs understated. The budget check cannot
-enforce a scheduler spending cap.
+the archived attempts. If a preflight result was damaged after expansion, run
+`label` without `--expand` to repair only the preflight.
+
+The pilot and each acquisition round have separate totals under `rounds` in
+`qm/cost.json`. They include failures and retries plus the forecast for the
+remaining jobs. Slurm tasks are charged for their allocated CPUs and elapsed
+time once `sacct` reports them. Attempts without any timing have an unknown
+cost, which blocks expansion and acquisition. After reviewing the scheduler
+records, add `--accept-unknown-costs` to approve the understated forecast.
+The budget check cannot enforce a scheduler spending cap.
+
+### Replace an exhausted family
+
+One family that cannot be completed keeps the whole development set incomplete.
+Take its `family_id` from `qm/quarantine.jsonl` and inspect the raw attempts
+first. Then run
+
+```bash
+protein-polar replace --family "$FAMILY_ID" --reason "SCF failed twice"
+protein-polar label --execute-local
+```
+
+The substitute is the unused candidate of the same replica and class that lies
+farthest from the families that remain. This keeps the split, the quotas and
+the number of labels. Continue with `label --expand` and the approved budget if
+the pilot was already expanded. Use `--round` for an acquisition round. The
+decision is recorded in `selection/replacements.jsonl`. The retired attempts
+stay in the archive, the costs and the replay exclusions but leave the datasets.
+Failed cases are often unusual, so the report states how many were replaced.
 
 ### Opt-in real ORCA check
 
@@ -314,14 +355,16 @@ to image zero for each path. Missing energies stay blank. `results.jsonl`
 also includes forces and provenance. Inspect `qm/quarantine.jsonl` for failed
 attempts. Rerun the same scan command to stage remaining jobs. The worker
 lock protects active calculations and interrupted attempts count against
-the retry limit. Check the scheduler for manually queued arrays before
-resubmitting. The original pilot labels and blind set stay separate.
+the retry limit. The `jobs` counts printed by `collect-scan` separate accepted,
+pending and quarantined calculations. Check the scheduler for manually queued
+arrays before resubmitting. The original pilot labels and blind set stay separate.
 
 ## Benchmarks and training
 
 Use a separate Conda environment with this package, compatible PyTorch,
 mace-torch, graph-electrostatics and TurboMACE on the workers. Pin the builds
-you actually validate. The CPU environment has no training stack.
+you actually validate, starting from [these versions](build_tools/README.md#accelerator-stack).
+The CPU environment has no training stack.
 `benchmark`, `fit` and `export` write launchers by default. Review the commands
 and run the local script or use `--submit` explicitly.
 
@@ -344,14 +387,21 @@ families. The validation file is fixed. Replay extended XYZ requires the same
 unreferenced label convention, `REF_energy`, `REF_forces`, `charge`, `spin`,
 `protocol_id`, independent `sample_id`, `frame_id`, `family_id` and
 `split=replay`. Check independent provenance manually in addition to the
-automatic identity and geometry checks. Replay checks include unselected
-validation and blind candidates from the fragment index. Training manifests
-record the replay sample, frame and family identifiers.
+automatic identity and geometry checks. Replay checks cover every validation
+and blind frame and all their candidates, selected or not. Geometries match in
+any orientation or atom order within `fragments.duplicate_rmsd_A`. Training
+manifests record the replay sample, frame and family identifiers. MACE always
+trains multihead fits with its universal Huber loss, so compare their loss
+values only with each other.
 
 Alternatively pass `benchmark --model NAME --predictions FILE.jsonl` to
 import exactly one row per development sample with `sample_id`,
 `geometry_hash`, `energy_eV` and ordered `forces_eV_A`. This input mode
-immediately computes the metrics. Gap and shift errors are in kcal/mol.
+immediately computes the metrics. `source` in `metrics.json` identifies the
+model weights or the imported file. The first worker for a named foundation
+pins the checksum of the downloaded weights, and later workers refuse others.
+Superseded results stay under `runs/<model>/results/`. Gap and shift errors
+are in kcal/mol.
 Core, cap and shell force change errors are in eV/Å.
 
 ## Export and acquisition

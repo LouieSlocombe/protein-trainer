@@ -69,6 +69,8 @@ def exhausted(pool: Run) -> tuple[Run, str]:
     fixture_output(pool, first, 1)
     (folder / "attempt_01/orca.out").write_text("SCF NOT CONVERGED")
     assert not collect(pool)["cost"]["preflight_complete"]
+    failure = next(rows(pool.out / "qm/quarantine.jsonl"))
+    assert failure["family_id"] == first["family_id"]
     return pool, first["family_id"]
 
 

@@ -77,7 +77,11 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
                 archive.seal(attempt, archive.ACCEPTED)
         except (ValueError, OSError, KeyError, TypeError) as error:
             failures.append(
-                {"job_id": job["job_id"], "attempt": str(attempt), "reason": str(error)}
+                {
+                    **{k: job[k] for k in ("job_id", "family_id") if k in job},
+                    "attempt": str(attempt),
+                    "reason": str(error),
+                }
             )
             result = {"status": "quarantined"}
         else:

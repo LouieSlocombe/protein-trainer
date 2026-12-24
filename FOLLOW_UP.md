@@ -9,8 +9,9 @@ for the following steps.
    disulfides, retained waters, ions, source indices and actual concentration.
    Resolve missing loops and essential unsupported partners before launching
    the full run. Validate the equilibration schedule, inspect density,
-   temperature, energy and relevant contacts, and estimate decorrelation on
-   production trajectories. The CPU smoke profile only tests data flow.
+   temperature, energy and relevant contacts, and compare the estimated
+   effective frames in `fragments/decorrelation.json` with the number of
+   selected families. The CPU smoke profile only tests data flow.
    Inspect discovered sites, class shortfalls and cap placement. Assess whether
    any cuts require constrained cap optimization or independent embedded checks.
 2. **Check the reference engine.** Review cuts, collisions, stereochemistry,
@@ -19,9 +20,13 @@ for the following steps.
    SCF output format and final gradients on that build. Independently check
    analytical forces with finite differences on multiple atoms. Inspect the
    net force, torque, failed attempts and cost forecast before supplying the
-   pilot ceiling. Reassess bins with no measured costs.
+   pilot ceiling. Reassess bins with no measured costs and the coverage gaps
+   listed in `qm/preflight.json`.
 3. **Validate the GPU environment.** Pin PyTorch, graph-electrostatics,
    mace-torch, the exporter and TurboMACE in a separate Conda environment.
+   Run [the model check](build_tools/README.md#accelerator-stack) on the GPU
+   with a released foundation. It has only been run on a CPU with an untrained
+   model, which tests interfaces and numerical agreement but not accuracy.
    Record hardware, drivers, model hashes and licenses. Confirm the actual
    MACE loader preserves charge, spin, units and atom order. Check F0 and the
    larger foundation on matched examples, then try a two-epoch F1 run if the
