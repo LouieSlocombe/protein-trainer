@@ -68,7 +68,12 @@ def stage(run: Run, folder: Path, images: list[Row]) -> Row:
     launch: Row = {"tasks": 0}
     if not run.cfg.fixture:
         launch = batch(scan, "scan", commands, submit=False, mpi_ranks=orca_ranks())
-    return {"planned": len(jobs), "pending": len(commands), "batch": launch}
+    return {
+        "images": len(images),
+        "planned": len(jobs),
+        "pending": len(commands),
+        "batch": launch,
+    }
 
 
 def _table(records: list[Row]) -> str:
@@ -99,7 +104,11 @@ def _table(records: list[Row]) -> str:
 
 
 def collect_scan(run: Run, folder: Path) -> Row:
-    """Verify each unique calculation once and map energies back to ordered paths."""
+    """Verify each unique calculation once and map energies back to ordered paths.
+
+    Status counts refer to images. The nested job counts match the staged tasks,
+    which are fewer when several images share a geometry.
+    """
     images = list(rows(folder / "images.jsonl"))
     jobs = _jobs(run, images)
     root = folder / "qm"
@@ -133,10 +142,13 @@ def collect_scan(run: Run, folder: Path) -> Row:
     save_rows(output, records)
     write(folder / "energies.csv", [_table(records)])
     counts = Counter(item["status"] for item in records)
+    unique = Counter(item["status"] for item in results.values())
     return {
+        "images": len(records),
         "accepted": counts["accepted"],
         "pending": counts["pending"],
         "quarantined": counts["quarantined"],
+        "jobs": {k: unique[k] for k in ("accepted", "pending", "quarantined")},
         "failed_attempts": len(failures),
         "complete_scans": len(origins.keys() - incomplete),
         "results": str(output),

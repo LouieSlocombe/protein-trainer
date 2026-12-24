@@ -4,6 +4,7 @@ import math
 from collections import defaultdict
 from pathlib import Path
 
+from . import archive
 from .collect import account, inspect_job
 from .jobs import jobs, preflight, round_manifest, staged_jobs
 from .orca import parse, render, xyz
@@ -39,8 +40,12 @@ def attempt_number(run: Run, job: Row) -> int | None:
         attempt = directory / f"attempt_{index:02d}"
         if not attempt.exists():
             return index
-        if not (attempt / "status.json").exists():
+        if not archive.finished(attempt):
             return None
+        if archive.changed(attempt):
+            # Damage says nothing about the calculation. Repeat it separately and
+            # keep the edited files as evidence.
+            continue
         try:
             parse(job, attempt)
         except (OSError, ValueError, KeyError) as error:

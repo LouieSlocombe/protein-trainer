@@ -6,12 +6,14 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
+from socket import gethostname
 
+from .archive import finished, seal
 from .collect import collect, inspect_job
 from .jobs import jobs, preflight, round_manifest
 from .label import attempt_number, label
 from .storage import Row, Run, encode, exclusive, read, rows, save
-from .workflow import resources, run_orca, wait_for_array
+from .workflow import resources, run_orca, scheduler, wait_for_array
 
 SLURM_COMMANDS = ("sbatch", "squeue", "sacct")
 
@@ -46,7 +48,7 @@ def interrupted(directory: Path, index: int, reason: str) -> None:
         attempt = directory / f"attempt_{index:02d}"
         attempt.mkdir(exist_ok=True)
         path = attempt / "status.json"
-        if not path.exists() and not (attempt / "accepted.json").exists():
+        if not finished(attempt):
             save(
                 path,
                 {
@@ -60,6 +62,7 @@ def interrupted(directory: Path, index: int, reason: str) -> None:
                     not in {"OUT_OF_MEMORY", "CANCELLED", "TIMEOUT"},
                 },
             )
+            seal(attempt)
 
 
 def reconcile(run: Run, poll: float) -> None:
@@ -87,12 +90,41 @@ def reconcile(run: Run, poll: float) -> None:
                 interrupted(directory, index, reason)
 
 
+def confirm_ended(attempt: Path) -> None:
+    """Look beyond the file lock when the worker ran on another machine.
+
+    Kernel locks settle the question on a single host. They may not cross a shared
+    filesystem, so an attempt from elsewhere needs evidence from the scheduler.
+    """
+    record = attempt / "started.json"
+    if not record.is_file():
+        return
+    worker = read(record)
+    if worker["host"] == gethostname():
+        return
+    task = worker["slurm_task"]
+    if task and shutil.which("squeue"):
+        if scheduler(["squeue", "-h", "-j", task, "-o", "%T"]):
+            raise ValueError(
+                f"Slurm task {task} is still active for {attempt}. "
+                "Wait for it to finish or cancel it before resuming"
+            )
+        return
+    origin = f"Slurm task {task}" if task else f"process {worker['pid']}"
+    raise ValueError(
+        f"Cannot tell whether {origin} on {worker['host']} still owns {attempt}. "
+        f"Confirm that it has ended, delete {record} and resume"
+    )
+
+
 def recover(run: Run, work: list[Row]) -> None:
     """Account for local launchers lost between starting and archiving."""
     for job in work:
         directory = run.out / "qm" / job["job_id"]
-        for path in directory.glob("attempt_*"):
-            if not (path / "status.json").exists():
+        for path in sorted(directory.glob("attempt_*")):
+            if not finished(path):
+                with exclusive(directory / "worker.lock"):
+                    confirm_ended(path)
                 interrupted(
                     directory, int(path.name.split("_")[1]), "Interrupted ORCA worker"
                 )

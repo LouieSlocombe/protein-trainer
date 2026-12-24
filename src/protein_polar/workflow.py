@@ -5,9 +5,11 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
+from socket import gethostname
 from tempfile import TemporaryDirectory, gettempdir
 from time import monotonic, sleep
 
+from .archive import seal
 from .storage import Row, Run, digest, exclusive, read, save, write
 
 
@@ -180,6 +182,17 @@ def resources(workers: int = 1) -> tuple[Path, int, int, Path]:
     return exe, cores, memory, scratch
 
 
+def worker_identity() -> Row:
+    """Say where an attempt runs so that a later controller can look for it."""
+    job = os.getenv("SLURM_ARRAY_JOB_ID")
+    task = f"{job}_{os.getenv('SLURM_ARRAY_TASK_ID')}" if job else None
+    return {
+        "host": gethostname(),
+        "pid": os.getpid(),
+        "slurm_task": task or os.getenv("SLURM_JOB_ID"),
+    }
+
+
 def run_orca(job_dir: Path, attempt: int) -> None:
     """Hold the worker lock in both the launcher and its direct child."""
     with exclusive(job_dir / "worker.lock") as lock:
@@ -191,6 +204,7 @@ def launch(job_dir: Path, attempt: int, lock: int) -> None:
     exe, cores, memory, scratch = resources()
     directory = job_dir / f"attempt_{attempt:02d}"
     directory.mkdir()
+    save(directory / "started.json", worker_identity())
     header = f"%maxcore {memory}\n"
     if cores > 1:
         header += f"%pal nprocs {cores} end\n"
@@ -223,6 +237,7 @@ def launch(job_dir: Path, attempt: int, lock: int) -> None:
                     "cores": cores,
                 },
             )
+            seal(directory)
         if code:
             raise ValueError(f"ORCA exited with {code}. See {directory}")
 

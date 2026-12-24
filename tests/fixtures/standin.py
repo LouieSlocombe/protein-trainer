@@ -1,4 +1,4 @@
-"""Software test double. Emits zero energies and gradients for tiny fixtures."""
+"""Software test double. Emits constant energies and zero gradients for fixtures."""
 
 import os
 import sys
@@ -28,8 +28,9 @@ print(f"Total Charge Charge .... {charge}")
 print(f"Multiplicity Mult .... {spin}")
 print(f"Number of Electrons .... {electrons}")
 print("SCF NOT CONVERGED" if mode == "scf" else "SCF CONVERGED AFTER 1 CYCLES")
-print("FINAL SINGLE POINT ENERGY 0.0")
+energy = os.getenv("STANDIN_ENERGY", "0.0")
+print(f"FINAL SINGLE POINT ENERGY {energy}")
 print("ORCA TERMINATED NORMALLY")
 Path("orca.engrad").write_text(
-    f"{count}\n0\n" + "0\n" * 3 * count + "\n".join(points) + "\n"
+    f"{count}\n{energy}\n" + "0\n" * 3 * count + "\n".join(points) + "\n"
 )

@@ -8,9 +8,10 @@ import numpy as np
 from ase import Atoms
 from ase.io import write as write_ase
 
+from . import archive
 from .jobs import jobs, preflight, round_manifest, staged_jobs
 from .orca import parse
-from .storage import Row, Run, checksum, digest, read, save, save_rows, write
+from .storage import Row, Run, digest, read, save, save_rows, write
 
 
 def fingerprint(species: list[str], pos: list[list[float]]) -> str:
@@ -38,25 +39,6 @@ def extxyz(job: Row) -> str:
     return stream.getvalue()
 
 
-def _verified_result(job: Row, attempt: Path, expected: Row | None) -> Row:
-    """Seal raw files on first acceptance and reject edits, even if still valid."""
-    data = parse(job, attempt)
-    hashes = {
-        "geometry.xyz": checksum(attempt / "geometry.xyz"),
-        "orca.inp": checksum(attempt / "orca.inp"),
-        "orca.out": data["output_hash"],
-        "orca.engrad": data["gradient_hash"],
-    }
-    if expected is None:
-        hashes["status.json"] = checksum(attempt / "status.json")
-        save(attempt / "accepted.json", hashes)
-    else:
-        for name, value in hashes.items():
-            if expected.get(name) != value:
-                raise ValueError(f"Archived {name} changed after acceptance")
-    return data
-
-
 def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
     """Preserve all attempts and quarantine failures with specific reasons."""
     directory = run.out / "qm" / job["job_id"]
@@ -64,24 +46,25 @@ def inspect_job(run: Run, job: Row, failures: list[Row]) -> Row:
     unknown = False
     result: Row = {"status": "pending"}
     for attempt in sorted(directory.glob("attempt_*")):
-        status = attempt / "status.json"
-        receipt = attempt / "accepted.json"
+        if not archive.finished(attempt):
+            break
         try:
-            expected = read(receipt) if receipt.exists() else None
-            if expected is None and not status.is_file():
-                break
-            if expected is not None and (
-                not status.is_file() or checksum(status) != expected.get("status.json")
-            ):
+            edited = archive.changed(attempt)
+            if "status.json" in edited:
                 unknown = True
-                raise ValueError("Archived status.json changed after acceptance")
-            timing = read(status)
+                raise ValueError("Archived status.json changed after completion")
+            timing = read(attempt / "status.json")
             unknown |= timing.get("timing_unknown", False)
             hours = timing["cores"] * timing["elapsed_s"] / 3600
             if not np.isfinite(hours) or hours < 0:
                 raise ValueError("Invalid core-hours")
             total += hours
-            data = _verified_result(job, attempt, expected)
+            if edited:
+                names = ", ".join(edited)
+                raise ValueError(f"Archived {names} changed after completion")
+            data = parse(job, attempt)
+            if archive.receipt(attempt) is None:
+                archive.seal(attempt, archive.ACCEPTED)
         except (ValueError, OSError, KeyError, TypeError) as error:
             failures.append(
                 {"job_id": job["job_id"], "attempt": str(attempt), "reason": str(error)}
