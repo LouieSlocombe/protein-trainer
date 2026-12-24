@@ -37,7 +37,8 @@ Keep ORCA and the GPU software on the machines where they will run.
 The integration suite runs short OpenMM replicas, mocks the RCSB response and
 Slurm accounting, and uses a temporary stand-in executable for ORCA. The
 stand-in emits zero gradients solely to test process handling and collection.
-CI repeats the suite on every supported Python version.
+CI repeats the suite on every supported Python version and requires 85% coverage
+including branches.
 No downloads, Slurm allocations, GPU kernels or electronic calculations are
 needed during the tests.
 
@@ -58,6 +59,8 @@ compares the training file as read by MACE with the source records, scores F0,
 runs two epochs of each training policy, reloads every checkpoint, exports it
 and compares both implementations on neutral, charged and periodic cases. It
 also stops if MACE ignored the requested learning rate or averaging decay.
+A short trial then runs through the generated launcher, and the energy error must
+shrink with the timestep. An untrained model usually stops the trial early.
 `model-check.json` records versions, hardware, checksums, errors, timing and
 peak memory. The labels are artificial, so the model errors have no meaning.
 

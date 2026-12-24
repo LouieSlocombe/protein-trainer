@@ -278,7 +278,10 @@ def explore(
     path = directory / "request.json"
     extra = directory / "live.jsonl"
     if acquiring:
-        live = read(path).get("live")
+        staged = read(path).get("live")
+        if live not in {None, staged}:
+            raise ValueError("Scores were staged with other trials. Score them first")
+        live = staged
     elif live:
         rejected: list[Row] = []
         save_rows(extra, live_candidates(run, live, rejected))

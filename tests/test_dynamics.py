@@ -253,6 +253,8 @@ def test_instability_is_learned_from(trial: Run) -> None:
         }
         for name in names:
             predict(directory, name)
+    with pytest.raises(ValueError, match="staged with other trials"):
+        explore(trial, 1, names, acquiring=True, live="two")
     explore(trial, 1, names, acquiring=True)
     chosen = list(rows(trial.out / "selection/round_01.jsonl"))
     assert [r["acquisition"] for r in chosen] == ["precursor"]
