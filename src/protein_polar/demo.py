@@ -104,6 +104,7 @@ def demo(run: Run) -> Row:
     fixture_batch(run)
     label(run, expand=True, budget=Budget(1.0))
     summary = fixture_batch(run)
-    score(run, "F0", mock_predictions(run, 0.03))
-    score(run, "F1", mock_predictions(run, 0.01))
+    source = {"kind": "synthetic"}
+    score(run, "F0", mock_predictions(run, 0.03), source=source)
+    score(run, "F1", mock_predictions(run, 0.01), source=source)
     return {"synthetic": True, "run_dir": str(run.out), **summary, **validate(run)}

@@ -42,6 +42,8 @@ def initialize(run: Run, command: str) -> None:
         run.complete("fragment")
     if selection:
         run.complete("selection")
+        for receipt in sorted((run.out / "checks").glob("round_*.json")):
+            run.complete(receipt.stem)
 
 
 def prepare_system(run: Run) -> Row:

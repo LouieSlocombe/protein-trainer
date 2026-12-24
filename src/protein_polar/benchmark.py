@@ -144,24 +144,16 @@ def inference_request(dest: Path, data_hash: str, expected: str | None) -> Row:
     return request
 
 
-def _metrics(
-    run: Run,
-    model: str,
-    data_hash: str,
-    request_hash: str | None,
-    predictions: list[Row],
-    residuals: list[Row],
-) -> Row:
-    """Derive all summaries and identities from the development artifacts."""
+IDENTITY = ("model", "fixture", "data_hash", "request_hash", "source")
+
+
+def _metrics(identity: Row, predictions: list[Row], residuals: list[Row]) -> Row:
+    """Derive all summaries from the development artifacts."""
     result: Row = {
-        "model": model,
-        "fixture": run.cfg.fixture,
-        "data_hash": data_hash,
+        **identity,
         "prediction_hash": digest(predictions),
         "errors_hash": digest(residuals),
     }
-    if request_hash is not None:
-        result["request_hash"] = request_hash
     for split in ("train", "validation"):
         data = [r for r in residuals if r["split"] == split]
         by_class = {
@@ -191,15 +183,28 @@ def checked_benchmark(
         inference_request(dest, data_hash, request_hash)
     predictions = list(rows(dest / "predictions.jsonl"))
     residuals = list(rows(dest / "errors.jsonl"))
-    if record != _metrics(run, model, data_hash, request_hash, predictions, residuals):
+    identity = {k: record[k] for k in IDENTITY if k in record}
+    # Results from earlier versions have neither provenance nor an archive.
+    results = dest / "results"
+    archived = not results.exists() or (results / digest(record)).is_dir()
+    if (
+        (record["model"], record["fixture"]) != (model, run.cfg.fixture)
+        or record != _metrics(identity, predictions, residuals)
+        or not archived
+    ):
         raise ValueError(f"Benchmark artifacts changed for {model}")
     return record, residuals
 
 
 def score(
-    run: Run, model: str, predictions: list[Row], *, request_hash: str | None = None
+    run: Run,
+    model: str,
+    predictions: list[Row],
+    *,
+    source: Row,
+    request_hash: str | None = None,
 ) -> Row:
-    """Compute training and validation metrics and per-class diagnostics."""
+    """Compute metrics, record where predictions came from and archive the result."""
     records = development(run)
     lookup = aligned(records, predictions)
     families: dict[str, list[Row]] = defaultdict(list)
@@ -208,7 +213,15 @@ def score(
     residuals = [errors(group, lookup) for group in families.values()]
     dest = run.out / "runs" / model
     data_hash = digest(records)
-    result = _metrics(run, model, data_hash, request_hash, predictions, residuals)
+    identity: Row = {
+        "model": model,
+        "fixture": run.cfg.fixture,
+        "data_hash": data_hash,
+        "source": source,
+    }
+    if request_hash is not None:
+        identity["request_hash"] = request_hash
+    result = _metrics(identity, predictions, residuals)
     with exclusive(dest / "benchmark.lock"):
         if request_hash is not None:
             # A new request may have been staged while the worker was running.
@@ -216,9 +229,12 @@ def score(
         else:
             # Imported and synthetic predictions supersede any queued inference.
             (dest / "inference.json").unlink(missing_ok=True)
-        save_rows(dest / "predictions.jsonl", predictions)
-        save_rows(dest / "errors.jsonl", residuals)
-        save(dest / "metrics.json", result)
+        # The top level holds the current result. Superseded ones stay archived.
+        archived = dest / "results" / digest(result)
+        for folder in (archived, dest):
+            save_rows(folder / "predictions.jsonl", predictions)
+            save_rows(folder / "errors.jsonl", residuals)
+            save(folder / "metrics.json", result)
     return result
 
 
@@ -237,18 +253,19 @@ def benchmark(
         path = (run.root / predictions).resolve()
         if path.is_relative_to(run.out / "reserved"):
             raise ValueError("Reserved inputs are not development predictions")
-        return score(run, model, list(rows(path)))
+        source = {"kind": "imported", "path": str(path), "sha256": checksum(path)}
+        return score(run, model, list(rows(path)), source=source)
     records = development(run)
     if not checkpoint and model not in ("F0", "F0-L"):
         raise ValueError("Refined predictions require --checkpoint")
     foundation = (
         run.cfg.fit.compare_foundation if model == "F0-L" else run.cfg.fit.foundation
     )
-    source = str((run.root / checkpoint).resolve()) if checkpoint else foundation
+    weights = str((run.root / checkpoint).resolve()) if checkpoint else foundation
     dest = run.out / "runs" / model
     request = {
-        "checkpoint": source,
-        "sha256": checksum(Path(source)) if checkpoint else None,
+        "checkpoint": weights,
+        "sha256": checksum(Path(weights)) if checkpoint else None,
         "head": head,
         "data_hash": digest(records),
     }

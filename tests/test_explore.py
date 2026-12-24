@@ -16,6 +16,7 @@ from protein_polar.export import (
 )
 from protein_polar.fit import fit
 from protein_polar.label import Budget, label
+from protein_polar.pipeline import initialize
 from protein_polar.storage import Run, read, rows, save_rows
 
 
@@ -115,13 +116,20 @@ def test_acquire_label_refit(run: Run) -> None:
     save_rows(path, forces)
     assert explore(run, 1, names, acquiring=True)["labels"] == 4
     assert (directory / "calibration.json").is_file()
+    initialize(run, "label")
+    selected = run.out / "selection/round_01.jsonl"
+    original = selected.read_text()
+    selected.write_text(original.replace('"features"', '"renamed"', 1) + " ")
+    with pytest.raises(ValueError, match="Changed round_01 output"):
+        initialize(run, "label")
+    selected.write_text(original)
     with pytest.raises(ValueError, match="already acquired"):
         explore(run, 1, names, acquiring=True)
     assert label(run, round_id=1, budget=Budget(1))["pending"] == 4
     assert fixture_batch(run, 1)["accepted"] == 24
     with pytest.raises(ValueError, match="Rebenchmark"):
         fit(run, "target", None)
-    score(run, "F0", mock_predictions(run, 0.03))
+    score(run, "F0", mock_predictions(run, 0.03), source={"kind": "synthetic"})
     assert fit(run, "target", None)["variant"] == "F1"
     assert (run.out / "data/valid.xyz").read_bytes() == valid
     assert (run.out / "reserved/blind.xyz").read_bytes() == reserved

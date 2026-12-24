@@ -9,7 +9,7 @@ from scipy.spatial.distance import pdist
 from .discover import Discovery
 from .geometry import Array, cap, geometry_hash, image, links, rotate, shell
 from .prepare import electrons, prepared
-from .storage import Row, Run, checksum, digest, read, rows, save, save_rows
+from .storage import Row, Run, digest, read, save, save_rows
 
 
 def check_bonds(state: Row, selected: set[int], xyz: Array, moved: Array) -> None:
@@ -182,12 +182,8 @@ def candidates(
     run: Run, state: Row, replica: int, rejected: list[Row]
 ) -> Iterator[Row]:
     """Write coordinate payloads separately from the small candidate index."""
-    directory = run.out / f"trajectories/{replica}"
-    path = directory / "frames.jsonl"
-    if checksum(path) != read(directory / "complete.json")["sha256"]:
-        raise ValueError("Trajectory cache changed. Run sample again")
     auto = Discovery(run, state) if not state["sites"] else None
-    for frame in rows(path):
+    for frame in run.frames(replica):
         for site in auto.sites(frame) if auto else state["sites"]:
             try:
                 result = family(run, state, frame, site)

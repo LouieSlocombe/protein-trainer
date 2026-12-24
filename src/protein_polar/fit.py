@@ -1,6 +1,7 @@
 """Generate isolated F1 and F2 training jobs from frozen development data."""
 
 from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -9,28 +10,63 @@ from ase.io import iread
 from .benchmark import checked_benchmark, development
 from .collect import extxyz, fingerprint
 from .fragment import samples
+from .geometry import Array, radial_profile
 from .jobs import identifiers
 from .prepare import electrons
 from .storage import Row, Run, checksum, digest, read, rows, save, write
 from .workflow import batch
 
 
-def _replay_exclusions(run: Run, protocol: str) -> set[str]:
-    """Cover unselected held-out candidates without reading any reserved labels."""
-    blocked = set(read(run.out / "data/exclusions.json")["tokens"])
+@dataclass
+class Exclusions:
+    """Identifiers and geometries that an independent replay set cannot contain."""
+
+    tokens: set[str]
+    tolerance: float
+    profiles: dict[tuple[str, ...], list[Array]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+
+    def add(self, sample: Row) -> None:
+        """Block a geometry in any pose or atom order."""
+        composition, profile = radial_profile(sample["species"], sample["pos"])
+        self.profiles[composition].append(profile)
+
+    def matches(self, species: list[str], pos: list[list[float]]) -> bool:
+        """Find a blocked geometry within the split's near-duplicate tolerance."""
+        composition, profile = radial_profile(species, pos)
+        return any(
+            np.sqrt(np.mean((profile - other) ** 2)) <= self.tolerance
+            for other in self.profiles.get(composition, [])
+        )
+
+
+def replay_exclusions(run: Run, protocol: str) -> Exclusions:
+    """Cover every held-out frame and candidate without reading reserved labels."""
+    blocked = Exclusions(
+        set(read(run.out / "data/exclusions.json")["tokens"]),
+        run.cfg.fragments.duplicate_rmsd,
+    )
+    # Frames can lack a usable fragment and still be parents of held-out data.
+    for split, replicas in run.cfg.sampling.split_by_replica.items():
+        if split != "train":
+            for replica in replicas:
+                blocked.tokens.update(
+                    digest(frame["frame_id"]) for frame in run.frames(replica)
+                )
     run.complete("fragment")
     for item in rows(run.out / "fragments/index.jsonl"):
         split = run.cfg.sampling.split(item["replica"])
         if item["split"] != split:
             raise ValueError("Replay exclusion split differs from the replica")
-        if split == "train":
-            continue
         family = item["family_id"]
-        blocked.update((digest(item["frame_id"]), digest(family)))
+        if split == "train" and digest(family) not in blocked.tokens:
+            continue
+        blocked.tokens.update((digest(item["frame_id"]), digest(family)))
         for sample in samples(run, item):
             _, sample_id = identifiers(protocol, family, sample["geometry_hash"])
-            blocked.add(digest(sample_id))
-            blocked.add(fingerprint(sample["species"], sample["pos"]))
+            blocked.tokens.add(digest(sample_id))
+            blocked.add(sample)
     return blocked
 
 
@@ -38,8 +74,8 @@ def replay_data(run: Run, path: Path, protocol: str) -> list[Row]:
     """Check replay provenance, physical units and exclusion tokens."""
     if (run.root / path).resolve().is_relative_to(run.out / "reserved"):
         raise ValueError("Reserved inputs cannot be used for replay")
-    blocked = _replay_exclusions(run, protocol)
-    replay = []
+    blocked = replay_exclusions(run, protocol)
+    replay: list[Row] = []
     for atoms in iread(run.root / path, format="extxyz"):
         info = atoms.info
         symbols = atoms.get_chemical_symbols()
@@ -54,22 +90,24 @@ def replay_data(run: Run, path: Path, protocol: str) -> list[Row]:
             info.get("split") != "replay"
             or info.get("protocol_id") != protocol
             or not all(info.get(k) for k in ("sample_id", "frame_id", "family_id"))
-            or tokens & blocked
+            or tokens & blocked.tokens
             or atoms.pbc.any()
             or forces is None
             or forces.shape != (len(atoms), 3)
             or not np.isfinite(forces).all()
             or not np.isfinite(info.get("REF_energy", np.nan))
             or not np.isfinite(atoms.positions).all()
+            or blocked.matches(symbols, pos)
             or not all(
                 isinstance(info.get(k), (int, np.integer)) for k in ("charge", "spin")
             )
         ):
             raise ValueError(
-                "Replay overlap, missing provenance or incompatible labels"
+                "Replay overlap, missing provenance or incompatible labels in "
+                f"record {len(replay)} ({info.get('sample_id')})"
             )
         electrons(symbols, int(info["charge"]), int(info["spin"]))
-        blocked.update({digest(info["sample_id"]), geometry})
+        blocked.tokens.update({digest(info["sample_id"]), geometry})
         replay.append(
             {
                 "species": symbols,

@@ -58,7 +58,7 @@ def inputs(run: Run, pool: list[Row]) -> Iterator[Row]:
     wanted = {r["frame_id"] for r in pool}
     state = prepared(run)
     for replica in run.cfg.sampling.split_by_replica["train"]:
-        for frame in rows(run.out / f"trajectories/{replica}/frames.jsonl"):
+        for frame in run.frames(replica):
             if frame["frame_id"] in wanted:
                 yield {**periodic(state, frame), "id": frame["frame_id"]}
                 wanted.remove(frame["frame_id"])
@@ -230,8 +230,11 @@ def explore(
         raise ValueError("Cannot acquire with a changed panel or submission request")
     rank(directory, request, pool, prepared(run))
     chosen = acquire(run, pool, prior, round_id)
-    save_rows(directory / "scores.jsonl", pool)
+    scores = directory / "scores.jsonl"
+    save_rows(scores, pool)
     save_rows(selection, chosen)
+    evidence = [path, panel, scores, directory / "calibration.json"]
+    run.seal(directory.name, [selection, *evidence])
     return {"round": round_id, "families": len(chosen), "labels": len(chosen) * 4}
 
 

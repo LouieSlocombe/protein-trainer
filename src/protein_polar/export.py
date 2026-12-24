@@ -13,7 +13,7 @@ import numpy as np
 from .benchmark import development
 from .inference import atoms_for
 from .prepare import prepared
-from .storage import Row, Run, checksum, read, rows, save
+from .storage import Row, Run, checksum, read, save
 from .workflow import batch
 
 
@@ -48,8 +48,7 @@ def comparison_panel(run: Run) -> list[Row]:
             if j["family_id"] == case["family_id"] and j["shell"] == case["shell"]
         )
     replica = run.cfg.sampling.split_by_replica["train"][0]
-    frame = next(rows(run.out / f"trajectories/{replica}/frames.jsonl"))
-    panel.append(periodic(prepared(run), frame))
+    panel.append(periodic(prepared(run), next(run.frames(replica))))
     return panel
 
 

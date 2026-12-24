@@ -158,6 +158,11 @@ def markdown(report: Row) -> str:
             ),
         ]
     )
+    if len(report["environments"]) > 1:
+        lines.append(
+            f"The run used {len(report['environments'])} software environments. "
+            "See environments in metrics.json."
+        )
     if report["stale"]:
         lines.append(
             "Rebenchmark stale results for " + ", ".join(report["stale"]) + "."
@@ -203,6 +208,7 @@ def validate(run: Run) -> Row:
         "parents": models["F0"]["parents"],
         "validation_families": len(residuals["F0"]),
         "core_hours": read(run.out / "qm/cost.json")["total_core_hours"],
+        "environments": run.environments(),
         "units": {
             "gaps": "kcal/mol",
             "shift": "kcal/mol",

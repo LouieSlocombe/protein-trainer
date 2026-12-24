@@ -171,6 +171,20 @@ def rotate(xyz: Array, site: Row) -> Array:
     return moved
 
 
+def radial_profile(
+    species: list[str], pos: list[list[float]]
+) -> tuple[tuple[str, ...], Array]:
+    """Sort centroid distances within each element, ignoring pose and atom order.
+
+    The RMS difference between two profiles never exceeds the aligned RMSD, so a
+    comparison cannot overlook a copy within the same tolerance.
+    """
+    xyz = np.asarray(pos, dtype=float)
+    distances = np.linalg.norm(xyz - xyz.mean(axis=0), axis=1)
+    order = sorted(range(len(species)), key=lambda i: (species[i], distances[i]))
+    return tuple(species[i] for i in order), distances[order]
+
+
 def rmsd(first: Array, second: Array) -> float:
     """Compare ordered coordinates after a proper rigid-body alignment."""
     a = first - first.mean(axis=0)
