@@ -7,12 +7,10 @@ from io import StringIO
 from pathlib import Path
 
 from .collect import inspect_job
-from .execution import recover
+from .execution import stage_queue
 from .geometry import GEOMETRY_FIELDS, geometry_hash
 from .jobs import protocol_id
-from .label import stage_job
 from .storage import Row, Run, digest, rows, save_rows, write
-from .workflow import batch, orca_ranks
 
 
 def _jobs(run: Run, images: list[Row]) -> dict[str, Row]:
@@ -53,27 +51,9 @@ def _jobs(run: Run, images: list[Row]) -> dict[str, Row]:
 
 def stage(run: Run, folder: Path, images: list[Row]) -> Row:
     """Prepare launchers for pending images without executing or submitting them."""
-    scan = replace(run, out=folder.resolve())
     jobs = list(_jobs(run, images).values())
-    manifest = scan.out / "qm/jobs.jsonl"
-    if manifest.exists() and list(rows(manifest)) != jobs:
-        raise ValueError("Scan jobs differ from the existing manifest")
-    recover(scan, jobs)
-    commands = [
-        command
-        for job in jobs
-        if (command := stage_job(scan, job, context="scan")) is not None
-    ]
-    save_rows(manifest, jobs)
-    launch: Row = {"tasks": 0}
-    if not run.cfg.fixture:
-        launch = batch(scan, "scan", commands, submit=False, mpi_ranks=orca_ranks())
-    return {
-        "images": len(images),
-        "planned": len(jobs),
-        "pending": len(commands),
-        "batch": launch,
-    }
+    launch = stage_queue(run, folder, "scan", jobs, context="scan")
+    return {"images": len(images), "planned": len(jobs), **launch}
 
 
 def _table(records: list[Row]) -> str:

@@ -4,16 +4,24 @@ import shutil
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from socket import gethostname
 
 from .archive import finished, seal
 from .collect import collect, inspect_job
 from .jobs import jobs, preflight, round_manifest
-from .label import Budget, attempt_number, label
-from .storage import Row, Run, encode, exclusive, read, rows, save
-from .workflow import accounting, resources, run_orca, scheduler, wait_for_array
+from .label import Budget, attempt_number, label, stage_job
+from .storage import Row, Run, encode, exclusive, read, rows, save, save_rows
+from .workflow import (
+    accounting,
+    batch,
+    orca_ranks,
+    resources,
+    run_orca,
+    scheduler,
+    wait_for_array,
+)
 
 SLURM_COMMANDS = ("sbatch", "squeue", "sacct")
 
@@ -142,6 +150,32 @@ def recover(run: Run, work: list[Row]) -> None:
                 interrupted(
                     directory, int(path.name.split("_")[1]), "Interrupted ORCA worker"
                 )
+
+
+def stage_queue(
+    run: Run, folder: Path, name: str, work: list[Row], *, context: str
+) -> Row:
+    """Prepare launchers for calculations kept apart from the pilot archive.
+
+    Pending work is never executed or submitted here.
+    """
+    queue = replace(run, out=folder.resolve())
+    manifest = queue.out / "qm/jobs.jsonl"
+    if manifest.exists() and list(rows(manifest)) != work:
+        raise ValueError(
+            f"{context.capitalize()} jobs differ from the existing manifest"
+        )
+    recover(queue, work)
+    commands = [
+        command
+        for job in work
+        if (command := stage_job(queue, job, context=context)) is not None
+    ]
+    save_rows(manifest, work)
+    launch: Row = {"tasks": 0}
+    if not run.cfg.fixture:
+        launch = batch(queue, name, commands, submit=False, mpi_ranks=orca_ranks())
+    return {"pending": len(commands), "batch": launch}
 
 
 def progress(run: Run, states: dict[str, str], cost: Row | None = None) -> None:

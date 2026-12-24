@@ -108,6 +108,16 @@ def _replacement(cli: argparse.ArgumentParser, stage: str | None) -> None:
         )
 
 
+def _force_check(cli: argparse.ArgumentParser) -> None:
+    group = cli.add_argument_group("force check")
+    group.add_argument(
+        "--job", help="Accepted training job (default is the smallest one)"
+    )
+    group.add_argument(
+        "--atoms", type=int, default=3, help="Core atoms to displace (default 3)"
+    )
+
+
 def _scans(cli: argparse.ArgumentParser, stage: str | None) -> None:
     group = cli.add_argument_group("geodesic scans")
     group.add_argument(
@@ -204,6 +214,8 @@ def _options(cli: argparse.ArgumentParser, stage: str | None = None) -> None:
         _execution(cli, stage)
     if stage in {None, "replace"}:
         _replacement(cli, stage)
+    if stage in {None, "check-forces"}:
+        _force_check(cli)
     if stage in {None, "scan", "collect-scan"}:
         _scans(cli, stage)
     if stage in {None, "benchmark", "fit", "export", "explore"}:

@@ -28,6 +28,9 @@ STAGES = {
     "scan": Stage("Stage geodesic paths for review", "fragment", "scans/"),
     "collect-scan": Stage("Collect a named scan", "scan", "scans/"),
     "label": Stage("Stage or execute reference jobs", "select", "qm/"),
+    "check-forces": Stage(
+        "Compare reference forces with energy differences", "collect", "force-check/"
+    ),
     "replace": Stage(
         "Replace a family with exhausted jobs",
         "label",

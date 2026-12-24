@@ -6,6 +6,7 @@ import numpy as np
 
 from .benchmark import checked_benchmark, development
 from .boundary import sensitivity
+from .forces import force_checks
 from .jobs import replacements
 from .storage import Row, Run, digest, read, save, write
 from .training import provenance
@@ -169,6 +170,19 @@ def markdown(report: Row) -> str:
             "families. Test a third shell or an embedded reference for them before "
             "adding more small fragments. See boundary in metrics.json."
         )
+    checks = report["force_checks"]
+    failed = [c["job_id"][:16] for c in checks if not c["passed"]]
+    if failed:
+        lines.append(
+            "Reference forces disagree with energy differences for "
+            f"{', '.join(failed)}. Resolve this before using any labels. "
+            "See force_checks in metrics.json."
+        )
+    elif not checks:
+        lines.append(
+            "The reference forces have not been compared with energy differences. "
+            "Run check-forces."
+        )
     if report["replacements"]:
         lines.append(
             f"Replaced families: {len(report['replacements'])}. Their reference "
@@ -232,6 +246,7 @@ def validate(run: Run) -> Row:
         "validation_families": len(residuals["F0"]),
         "core_hours": read(run.out / "qm/cost.json")["total_core_hours"],
         "boundary": sensitivity(records, cfg),
+        "force_checks": force_checks(run),
         "environments": run.environments(),
         "replacements": replacements(run),
         "units": {

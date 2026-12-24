@@ -21,6 +21,7 @@ from .execution import SLURM_COMMANDS, Executor, execute_labels
 from .explore import explore
 from .export import export
 from .fit import fit
+from .forces import STEPS_A, check_forces
 from .jobs import PREFLIGHT_FAMILIES
 from .label import Budget, label
 from .pipeline import (
@@ -102,6 +103,7 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
         "fit": len(run.cfg.fit.member_seeds) if args.committee else 1,
         "benchmark": int(not args.predictions),
         "export": 1,
+        "check-forces": 2 * len(STEPS_A) * args.atoms + 1,
         "explore": 0 if args.acquire else len(args.members),
     }
 
@@ -197,6 +199,8 @@ def validate_options(run: Run, args: argparse.Namespace) -> None:
         raise ValueError("--round requires label, replace or explore")
     if (args.family or args.reason) and args.stage != "replace":
         raise ValueError("--family and --reason require replace")
+    if args.job and args.stage != "check-forces":
+        raise ValueError("--job requires check-forces")
     if not 0 <= args.round <= run.cfg.exploration.max_rounds_before_review:
         raise ValueError("Round outside configured review window")
     if args.workers < 1 or (args.submit and args.workers != 1):
@@ -246,6 +250,7 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         "replace": partial(
             replace, family_id=args.family, reason=args.reason, round_id=args.round
         ),
+        "check-forces": partial(check_forces, job_id=args.job, atoms=args.atoms),
         "collect": collect,
         "validate": validate,
     }
