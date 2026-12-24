@@ -13,6 +13,7 @@ from .export import load_model, periodic, verified_model
 from .fragment import check_descriptors
 from .geometry import Array
 from .inference import atoms_for
+from .jobs import replacements
 from .prepare import prepared
 from .storage import Row, Run, checksum, digest, read, rows, save, save_rows
 from .workflow import batch
@@ -199,6 +200,7 @@ def explore(
         if j["split"] == "train" and j["variant"] == "A" and j["shell"] == "small"
     ]
     used = {j["family_id"] for j in prior}
+    used.update(entry["retired"] for entry in replacements(run))
     pool = [
         r
         for r in rows(run.out / "selection/train_pool.jsonl")

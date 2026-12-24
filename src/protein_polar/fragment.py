@@ -3,13 +3,14 @@
 from collections.abc import Iterator
 
 import numpy as np
-from ase.geometry import get_dihedrals
 from scipy.spatial.distance import cdist, pdist
 
+from .decorrelation import backbone, decorrelation, encode
 from .discover import Discovery
 from .geometry import (
     Array,
     cap,
+    dihedrals,
     geometry_hash,
     image,
     links,
@@ -142,13 +143,8 @@ def descriptor(state: Row, xyz: Array, site: Row, large: Row) -> list[float]:
     values = dict.fromkeys(DESCRIPTOR, 0.0)
     centre = owner[core[0]]["atoms"]
     for name, quartet in torsions(centre, state["bonds"], state["elements"]).items():
-        vectors = np.diff(xyz[quartet], axis=0)[:, None]
-        try:
-            angle = np.radians(get_dihedrals(*vectors)[0])
-        except ZeroDivisionError:
-            continue
-        values[f"{name}_cos"] = np.cos(angle)
-        values[f"{name}_sin"] = np.sin(angle)
+        encoded = dihedrals(np.diff(xyz[quartet], axis=0)[None])[0]
+        values[f"{name}_cos"], values[f"{name}_sin"] = encoded
 
     partner = next(
         (i for i in core[1:] if len(core) == 2 or i not in centre.values()), None
@@ -247,11 +243,14 @@ def family(run: Run, state: Row, frame: Row, site: Row) -> Row:
 
 
 def candidates(
-    run: Run, state: Row, replica: int, rejected: list[Row]
+    run: Run, state: Row, replica: int, rejected: list[Row], correlation: Row
 ) -> Iterator[Row]:
     """Write coordinate payloads separately from the small candidate index."""
     auto = Discovery(run, state) if not state["sites"] else None
+    quartets = backbone(state)
+    series = []
     for frame in run.frames(replica):
+        series.append(encode(frame, quartets))
         for site in auto.sites(frame) if auto else state["sites"]:
             try:
                 result = family(run, state, frame, site)
@@ -271,6 +270,8 @@ def candidates(
                 {"samples": data},
             )
             yield result
+    stride = run.cfg.sampling.output_stride_ps
+    correlation[str(replica)] = decorrelation(series, stride)
 
 
 def samples(run: Run, item: Row) -> list[Row]:
@@ -286,14 +287,16 @@ def fragment(run: Run) -> Row:
     """Extract candidates, preserving rejected-site diagnostics."""
     state = prepared(run)
     rejected: list[Row] = []
+    correlation: Row = {}
     index = run.out / "fragments/index.jsonl"
     receipt = save_rows(
         index,
         (
             item
             for r in run.cfg.sampling.seeds
-            for item in candidates(run, state, r, rejected)
+            for item in candidates(run, state, r, rejected, correlation)
         ),
     )
     save_rows(run.out / "fragments/rejected.jsonl", rejected)
+    save(run.out / "fragments/decorrelation.json", correlation)
     return {"families": receipt["count"], "rejected": len(rejected)}

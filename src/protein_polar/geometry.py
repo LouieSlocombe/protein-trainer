@@ -74,6 +74,25 @@ def links(state: Row) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
     return peptide, protected
 
 
+def dihedrals(vectors: Array) -> Array:
+    """Get the cosine and sine of dihedrals from their three bond vectors.
+
+    Rows are zero where collinear bonds leave the angle undefined.
+    """
+    first, middle, last = np.moveaxis(vectors, 1, 0)
+    left, right = np.cross(first, middle), np.cross(middle, last)
+    result = np.stack(
+        [
+            np.sum(left * right, axis=1),
+            np.linalg.norm(middle, axis=1) * np.sum(first * right, axis=1),
+        ],
+        axis=1,
+    )
+    length = np.linalg.norm(result, axis=1, keepdims=True)
+    length[length < 1e-8] = np.inf
+    return np.asarray(result / length, dtype=float)
+
+
 def torsions(
     atoms: dict[str, int], bonds: Iterable[tuple[int, int]], elements: list[str]
 ) -> dict[str, list[int]]:

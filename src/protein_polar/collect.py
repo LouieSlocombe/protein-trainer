@@ -9,7 +9,14 @@ from ase import Atoms
 from ase.io import write as write_ase
 
 from . import archive
-from .jobs import jobs, preflight, round_manifest, staged_jobs
+from .jobs import (
+    jobs,
+    preflight,
+    retired_jobs,
+    round_manifest,
+    size_bin,
+    staged_jobs,
+)
 from .orca import parse
 from .storage import Row, Run, digest, read, save, save_rows, write
 
@@ -93,39 +100,48 @@ def account(run: Run, results: list[Row], *, pilot: list[Row] | None = None) -> 
     groups: dict[int, list[Row]] = defaultdict(list)
     for job in results:
         groups[job["round"]].append(job)
+    retired: dict[int, list[Row]] = defaultdict(list)
+    for job in retired_jobs(run):
+        retired[job["round"]].append(inspect_job(run, job, []))
     accepted = {j["job_id"] for j in results if j["status"] == "accepted"}
     bins: dict[int, list[float]] = defaultdict(list)
     for job in groups[0]:
         if job["status"] == "accepted":
-            bins[len(job["species"]) // 50].append(job["core_hours"])
-    spent = sum(j["core_hours"] for j in groups[0])
+            bins[size_bin(job)].append(job["core_hours"])
+    spent = sum(j["core_hours"] for j in groups[0] + retired[0])
     mean = spent / max(1, sum(map(len, bins.values())))
     rate = {k: sum(values) / len(values) for k, values in bins.items()}
 
-    def budget(work: list[Row], measured: list[Row]) -> Row:
+    def budget(round_id: int, work: list[Row]) -> Row:
+        measured = groups[round_id] + retired[round_id]
         used = sum(j["core_hours"] for j in measured)
         remaining = [j for j in work if j["job_id"] not in accepted]
         return {
             "spent_core_hours": used,
             "forecast_core_hours": used
-            + sum(rate.get(len(j["species"]) // 50, mean) for j in remaining),
+            + sum(rate.get(size_bin(j), mean) for j in remaining),
             "jobs_with_unknown_timing": sum(j["timing_unknown"] for j in measured),
             "remaining_jobs": len(remaining),
+            "retired_jobs": len(retired[round_id]),
         }
 
-    total = budget(pilot, groups.pop(0))
+    total = budget(0, pilot)
     return {
-        "preflight_complete": {j["job_id"] for j in preflight(pilot)} <= accepted,
+        "preflight_complete": {j["job_id"] for j in preflight(run, pilot)} <= accepted,
         "pilot_spent_core_hours": total["spent_core_hours"],
         "jobs_with_unknown_timing": total["jobs_with_unknown_timing"],
         "mean_core_hours": mean,
         "bin_means": rate,
         "forecast_core_hours": total["forecast_core_hours"],
-        "extrapolated_bins": sorted(
-            {len(j["species"]) // 50 for j in pilot} - rate.keys()
+        "extrapolated_bins": sorted({size_bin(j) for j in pilot} - rate.keys()),
+        "retired_jobs": total["retired_jobs"],
+        "rounds": {str(k): budget(k, groups[k]) for k in sorted(groups) if k},
+        "total_core_hours": sum(
+            j["core_hours"]
+            for work in (groups, retired)
+            for measured in work.values()
+            for j in measured
         ),
-        "rounds": {str(k): budget(jobs, jobs) for k, jobs in sorted(groups.items())},
-        "total_core_hours": sum(j["core_hours"] for j in results),
     }
 
 
@@ -161,9 +177,12 @@ def collect(run: Run) -> Row:
             records.append(inspect_job(run, job, failures))
     if not records:
         raise ValueError("Run label before collect")
-    tokens = {fingerprint(j["species"], j["pos"]) for j in records}
+    # Retired families keep their history but leave the training and test data.
+    retired = [inspect_job(run, job, failures) for job in retired_jobs(run)]
+    archived = records + retired
+    tokens = {fingerprint(j["species"], j["pos"]) for j in archived}
     tokens.update(
-        digest(j[k]) for j in records for k in ("frame_id", "family_id", "sample_id")
+        digest(j[k]) for j in archived for k in ("frame_id", "family_id", "sample_id")
     )
     save(run.out / "data/exclusions.json", {"tokens": sorted(tokens)})
     counts = Counter(j["family_id"] for j in records if j["status"] == "accepted")

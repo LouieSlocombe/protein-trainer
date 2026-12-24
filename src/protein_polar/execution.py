@@ -197,7 +197,7 @@ def wave(
         label(run, expand=expand, budget=budget, round_id=round_id)
         work = jobs(run, round_id)
         if not round_id and not expand:
-            work = preflight(work)
+            work = preflight(run, work)
         states = {j["job_id"]: status(run, j) for j in work}
         tasks = [(j, n) for j in work if (n := attempt_number(run, j)) is not None]
         progress(run, states)
@@ -238,7 +238,7 @@ def execute_labels(
         settled = False
         if manifest.exists():
             complete = collect(run)["cost"]["preflight_complete"]
-            expanded = len(list(rows(manifest))) > len(preflight(work))
+            expanded = len(list(rows(manifest))) > len(preflight(run, work))
             settled = complete and expanded
         if not round_id and not settled:
             result = wave(run, executor, expand=False, budget=budget, round_id=0)

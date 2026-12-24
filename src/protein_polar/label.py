@@ -7,9 +7,9 @@ from pathlib import Path
 
 from . import archive
 from .collect import account, inspect_job
-from .jobs import jobs, preflight, round_manifest, staged_jobs
+from .jobs import coverage, jobs, preflight, round_manifest, size_bin, staged_jobs
 from .orca import parse, render, xyz
-from .storage import Row, Run, read, save_rows, write
+from .storage import Row, Run, read, save, save_rows, write
 from .workflow import batch, orca_ranks
 
 
@@ -140,8 +140,12 @@ def label(
         _check_budget(run, work, round_id, budget or Budget())
         staged = work
     else:
-        initial = preflight(work)
-        staged = staged_jobs(run, 0, work) if manifest.exists() else initial
+        initial = preflight(run, work)
+        if manifest.exists():
+            staged = staged_jobs(run, 0, work)
+        else:
+            staged = initial
+            save(run.out / "qm/preflight.json", coverage(run, work))
         if staged != initial and all(
             inspect_job(run, job, [])["status"] == "accepted" for job in initial
         ):
@@ -151,9 +155,7 @@ def label(
     for job in work:
         command = stage_job(run, job)
         if command is not None:
-            group = (
-                "oversize" if job["oversize"] else f"size_{len(job['species']) // 50}"
-            )
+            group = "oversize" if job["oversize"] else f"size_{size_bin(job)}"
             queues[group].append(command)
     save_rows(manifest, staged)
     if run.cfg.fixture:

@@ -5,6 +5,7 @@ from collections import defaultdict
 import numpy as np
 
 from .benchmark import checked_benchmark, development
+from .jobs import replacements
 from .storage import Row, Run, digest, read, save, write
 
 PRIMARY = ("gaps", "shift", "core")
@@ -158,6 +159,12 @@ def markdown(report: Row) -> str:
             ),
         ]
     )
+    if report["replacements"]:
+        lines.append(
+            f"Replaced families: {len(report['replacements'])}. Their reference "
+            "calculations could not be completed, so similar cases are "
+            "underrepresented. See replacements in metrics.json."
+        )
     if len(report["environments"]) > 1:
         lines.append(
             f"The run used {len(report['environments'])} software environments. "
@@ -209,6 +216,7 @@ def validate(run: Run) -> Row:
         "validation_families": len(residuals["F0"]),
         "core_hours": read(run.out / "qm/cost.json")["total_core_hours"],
         "environments": run.environments(),
+        "replacements": replacements(run),
         "units": {
             "gaps": "kcal/mol",
             "shift": "kcal/mol",

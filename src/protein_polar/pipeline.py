@@ -31,7 +31,7 @@ def initialize(run: Run, command: str) -> None:
 
     # Legacy standalone runs can lack receipts. Only producers seal new files.
     # The full pipeline verifies each stage as it reaches it.
-    selection = command in {"label", "collect", "explore"}
+    selection = command in {"label", "replace", "collect", "explore"}
     fragments = selection or command == "select"
     if (
         fragments
@@ -75,6 +75,7 @@ def extract_fragments(run: Run) -> Row:
         [
             index,
             rejected,
+            folder / "decorrelation.json",
             *(folder / (item["family_id"] + ".json") for item in rows(index)),
         ],
     )

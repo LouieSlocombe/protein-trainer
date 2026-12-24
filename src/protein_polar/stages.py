@@ -28,6 +28,11 @@ STAGES = {
     "scan": Stage("Stage geodesic paths for review", "fragment", "scans/"),
     "collect-scan": Stage("Collect a named scan", "scan", "scans/"),
     "label": Stage("Stage or execute reference jobs", "select", "qm/"),
+    "replace": Stage(
+        "Replace a family with exhausted jobs",
+        "label",
+        "selection/replacements.jsonl",
+    ),
     "collect": Stage(
         "Verify and partition reference results", "label", "data/manifest.jsonl"
     ),

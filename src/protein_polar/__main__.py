@@ -95,6 +95,19 @@ def _execution(cli: argparse.ArgumentParser, stage: str | None) -> None:
         )
 
 
+def _replacement(cli: argparse.ArgumentParser, stage: str | None) -> None:
+    group = cli.add_argument_group("family replacement")
+    group.add_argument("--family", default="", help="Exhausted family identifier")
+    group.add_argument("--reason", default="", help="Reason to record")
+    if stage:
+        group.add_argument(
+            "--round",
+            type=int,
+            default=0,
+            help="Round that contains the family (default 0, the pilot)",
+        )
+
+
 def _scans(cli: argparse.ArgumentParser, stage: str | None) -> None:
     group = cli.add_argument_group("geodesic scans")
     group.add_argument(
@@ -185,6 +198,8 @@ def _options(cli: argparse.ArgumentParser, stage: str | None = None) -> None:
     _common(cli)
     if stage is None or stage in JOB_STAGES:
         _execution(cli, stage)
+    if stage in {None, "replace"}:
+        _replacement(cli, stage)
     if stage in {None, "scan", "collect-scan"}:
         _scans(cli, stage)
     if stage in {None, "benchmark", "fit", "export", "explore"}:

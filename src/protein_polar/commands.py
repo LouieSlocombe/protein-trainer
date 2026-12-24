@@ -31,6 +31,7 @@ from .pipeline import (
     select_families,
 )
 from .repair import repair
+from .replace import replace
 from .sample import sample
 from .scan import ScanOptions, scan, scan_plan
 from .scan_qm import collect_scan
@@ -192,8 +193,10 @@ def validate_options(run: Run, args: argparse.Namespace) -> None:
         raise ValueError("--expand requires run or label")
     if args.accept_unknown_costs and args.budget_core_hours is None:
         raise ValueError("--accept-unknown-costs requires --budget-core-hours")
-    if args.round and args.stage not in {"label", "explore"}:
-        raise ValueError("--round requires label or explore")
+    if args.round and args.stage not in {"label", "replace", "explore"}:
+        raise ValueError("--round requires label, replace or explore")
+    if (args.family or args.reason) and args.stage != "replace":
+        raise ValueError("--family and --reason require replace")
     if not 0 <= args.round <= run.cfg.exploration.max_rounds_before_review:
         raise ValueError("Round outside configured review window")
     if args.workers < 1 or (args.submit and args.workers != 1):
@@ -240,6 +243,9 @@ def execute(run: Run, args: argparse.Namespace) -> Row:
         "sample": partial(sample, submit=args.submit, poll=args.poll_seconds),
         "fragment": extract_fragments,
         "select": select_families,
+        "replace": partial(
+            replace, family_id=args.family, reason=args.reason, round_id=args.round
+        ),
         "collect": collect,
         "validate": validate,
     }
