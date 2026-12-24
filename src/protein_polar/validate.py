@@ -6,6 +6,7 @@ import numpy as np
 
 from .benchmark import checked_benchmark, development
 from .boundary import sensitivity
+from .dynamics import stability
 from .forces import force_checks
 from .jobs import replacements
 from .storage import Row, Run, digest, read, save, write
@@ -81,6 +82,55 @@ def interpretation(metrics: Row, limits: Row, comparison: Row, baseline: bool) -
     if any(low > 0 for low, _ in bounds):
         return "Improvement in at least one development metric."
     return "Improvement over the foundation is inconclusive."
+
+
+def cautions(report: Row) -> list[str]:
+    """Describe open problems that the error table cannot show."""
+    lines = []
+    boundary = report["boundary"]
+    if boundary["sensitive"]:
+        lines.append(
+            f"The reference itself changes by more than a target between the two "
+            f"shells in {boundary['sensitive']} of {boundary['families']} development "
+            "families. Test a third shell or an embedded reference for them before "
+            "adding more small fragments. See boundary in metrics.json."
+        )
+    checks = report["force_checks"]
+    failed = [c["job_id"][:16] for c in checks if not c["passed"]]
+    if failed:
+        lines.append(
+            "Reference forces disagree with energy differences for "
+            f"{', '.join(failed)}. Resolve this before using any labels. "
+            "See force_checks in metrics.json."
+        )
+    elif not checks:
+        lines.append(
+            "The reference forces have not been compared with energy differences. "
+            "Run check-forces."
+        )
+    for model, trials in report["stability"].items():
+        if stopped := sum(t["status"] != "completed" for t in trials):
+            lines.append(
+                f"{stopped} of {len(trials)} trials of {model} stopped on an "
+                "instability. Learn from them with explore --live before longer runs. "
+                "See stability in metrics.json."
+            )
+    if report["replacements"]:
+        lines.append(
+            f"Replaced families: {len(report['replacements'])}. Their reference "
+            "calculations could not be completed, so similar cases are "
+            "underrepresented. See replacements in metrics.json."
+        )
+    if len(report["environments"]) > 1:
+        lines.append(
+            f"The run used {len(report['environments'])} software environments. "
+            "See environments in metrics.json."
+        )
+    if report["stale"]:
+        lines.append(
+            "Rebenchmark stale results for " + ", ".join(report["stale"]) + "."
+        )
+    return lines
 
 
 def markdown(report: Row) -> str:
@@ -162,42 +212,7 @@ def markdown(report: Row) -> str:
             ),
         ]
     )
-    boundary = report["boundary"]
-    if boundary["sensitive"]:
-        lines.append(
-            f"The reference itself changes by more than a target between the two "
-            f"shells in {boundary['sensitive']} of {boundary['families']} development "
-            "families. Test a third shell or an embedded reference for them before "
-            "adding more small fragments. See boundary in metrics.json."
-        )
-    checks = report["force_checks"]
-    failed = [c["job_id"][:16] for c in checks if not c["passed"]]
-    if failed:
-        lines.append(
-            "Reference forces disagree with energy differences for "
-            f"{', '.join(failed)}. Resolve this before using any labels. "
-            "See force_checks in metrics.json."
-        )
-    elif not checks:
-        lines.append(
-            "The reference forces have not been compared with energy differences. "
-            "Run check-forces."
-        )
-    if report["replacements"]:
-        lines.append(
-            f"Replaced families: {len(report['replacements'])}. Their reference "
-            "calculations could not be completed, so similar cases are "
-            "underrepresented. See replacements in metrics.json."
-        )
-    if len(report["environments"]) > 1:
-        lines.append(
-            f"The run used {len(report['environments'])} software environments. "
-            "See environments in metrics.json."
-        )
-    if report["stale"]:
-        lines.append(
-            "Rebenchmark stale results for " + ", ".join(report["stale"]) + "."
-        )
+    lines.extend(cautions(report))
     return "\n".join(lines) + "\n"
 
 
@@ -247,6 +262,7 @@ def validate(run: Run) -> Row:
         "core_hours": read(run.out / "qm/cost.json")["total_core_hours"],
         "boundary": sensitivity(records, cfg),
         "force_checks": force_checks(run),
+        "stability": stability(run),
         "environments": run.environments(),
         "replacements": replacements(run),
         "units": {

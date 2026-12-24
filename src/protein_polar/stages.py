@@ -42,6 +42,7 @@ STAGES = {
     "benchmark": Stage("Score predictions or stage inference", "collect", "runs/"),
     "fit": Stage("Stage training jobs", "benchmark", "runs/"),
     "export": Stage("Stage a model export", "fit", "models/"),
+    "dynamics": Stage("Run short trials of an exported model", "export", "dynamics/"),
     "explore": Stage("Rescore or acquire training families", "export", "rounds/"),
     "validate": Stage(
         "Write the development report", "benchmark", "reports/decision.md"
@@ -51,7 +52,16 @@ STAGES = {
     ),
 }
 
-JOB_STAGES = {"run", "label", "sample", "benchmark", "fit", "export", "explore"}
+JOB_STAGES = {
+    "run",
+    "label",
+    "sample",
+    "benchmark",
+    "fit",
+    "export",
+    "dynamics",
+    "explore",
+}
 
 # Discovery's site names distinguish interactions that share a pilot quota.
 SCAN_KINDS = {

@@ -1,15 +1,18 @@
+from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from protein_polar.config import Source
+from protein_polar.export import export, verified_model, worker
 from protein_polar.fragment import fragment
 from protein_polar.prepare import prepare
 from protein_polar.sample import sample
 from protein_polar.select import select
 from protein_polar.solvate import solvate
 from protein_polar.source import ingest
-from protein_polar.storage import Run
+from protein_polar.storage import Run, read
 
 
 @pytest.fixture
@@ -61,3 +64,30 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         monkeypatch.delenv(name, raising=False)
     return path
+
+
+@pytest.fixture
+def mock_export() -> Callable[[Run, str], Path]:
+    """Pass a placeholder checkpoint through the real export worker."""
+
+    def mocked(run: Run, name: str) -> Path:
+        directory = run.out / "models" / name
+        checkpoint = run.out / f"{name}.model"
+        checkpoint.write_text(name)
+        export(run, name, checkpoint, "target", True, False)
+        request = read(directory / "request.json")
+        assert "--head" in request["command"]
+        assert "--polar-pair-repulsion" in request["command"]
+        assert 31 not in request["panel"][-1]["source_atom_indices"]
+        with (
+            patch("protein_polar.export.subprocess.run"),
+            patch("protein_polar.export.import_module"),
+            patch("protein_polar.export.version", return_value="fixture"),
+            patch("protein_polar.export.agreement", return_value={"passed": True}),
+        ):
+            (directory / "model.tmace").write_text(name)
+            worker(directory)
+        assert verified_model(directory).name == "model.tmace"
+        return directory
+
+    return mocked

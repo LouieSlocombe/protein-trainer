@@ -8,7 +8,9 @@ import argparse
 import json
 import os
 import platform
+import shlex
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -18,14 +20,16 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from ase import Atoms
+from ase import Atoms, units
 from ase.io import write as write_xyz
 
 from protein_polar.benchmark import benchmark, development
 from protein_polar.demo import demo
+from protein_polar.dynamics import Trial, dynamics
 from protein_polar.export import export, worker
 from protein_polar.fit import fit
 from protein_polar.inference import infer
+from protein_polar.integrate import Walker, conservation
 from protein_polar.jobs import protocol_id
 from protein_polar.storage import Row, Run, digest, read, save
 from protein_polar.training import options, outcome
@@ -70,6 +74,8 @@ def tiny_model(path: Path) -> None:
         include_electrostatic_self_interaction=True,
         add_local_electron_energy=True,
         heads=["Default"],
+        # The default leaves these blocks discontinuous at the cutoff.
+        apply_cutoff=False,
         field_norm_factor=1.0,
         fixedpoint_update_config={
             "type": "AgnosticEmbeddedOneBodyVariableUpdate",
@@ -186,6 +192,38 @@ def exported(run: Run, name: str) -> Row:
     return read(folder / "agreement.json")
 
 
+def live_trial(run: Run, name: str) -> Row:
+    """Run one short trial through the generated launcher."""
+    staged = dynamics(run, name, False)
+    folder = Path(staged["local"]).parent
+    replica = str(run.cfg.sampling.split_by_replica["train"][0])
+    worker_command = ["-m", "protein_polar.dynamics", str(run.out), name, replica]
+    if shlex.join(["python", *worker_command]) not in Path(staged["local"]).read_text():
+        raise ValueError(f"Unexpected launcher in {folder}")
+    subprocess.run([sys.executable, *worker_command], check=True)  # noqa: S603
+    return read(run.out / "dynamics" / name / replica / "result.json")
+
+
+def conserves_energy(run: Run, name: str) -> Row:
+    """Require the energy error to shrink with the timestep.
+
+    Wrong forces or a jump at the cutoff would leave an error that does not.
+    """
+    replica = run.cfg.sampling.split_by_replica["train"][0]
+    trial = Trial(run, read(run.out / "dynamics" / name / "request.json"), replica)
+    symbols = trial.atoms.get_chemical_symbols()
+    start = trial.atoms.positions.copy()
+    rng = np.random.default_rng(1)
+    walker = Walker.start(symbols, start, trial.potential, 300, rng)
+    full, half = (
+        conservation(walker, trial.potential, dt * units.fs, round(6 / dt), 100)
+        for dt in (0.1, 0.05)
+    )
+    if half["fluctuation_meV_atom"] > 0.5 * full["fluctuation_meV_atom"]:
+        raise ValueError(f"The energy error does not converge: {full}, {half}")
+    return {"full": full, "half": half}
+
+
 def environment(device: str) -> Row:
     """Record the packages and hardware behind the reported numbers."""
     torch = import_module("torch")
@@ -259,6 +297,10 @@ def main() -> None:
     import_module("mace")
 
     run = Run.open(Path("config/demo.yaml"), out, 101)
+    # Enough steps to exercise the worker, not to judge the stability of a model.
+    run.cfg.exploration.pilot_steps_per_replica = 40
+    run.cfg.exploration.rescore_stride_steps = 10
+    run.cfg.exploration.drift_steps = 40
     demo(run)
     report = Report(out / "model-check.json", args.device)
     checkpoint = None
@@ -281,6 +323,9 @@ def main() -> None:
         if policy == "multihead":
             report.step("multihead_heads", separate_heads, run, name)
         report.step(f"{policy}_export", exported, run, name)
+        if policy == "target":
+            report.step("target_dynamics", live_trial, run, name)
+            report.step("target_conservation", conserves_energy, run, name)
     print(json.dumps(report.data, indent=2))
 
 

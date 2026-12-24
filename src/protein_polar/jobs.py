@@ -121,7 +121,13 @@ def retired_jobs(run: Run) -> list[Row]:
     ledger = replacements(run)
     if not ledger:
         return []
-    pool = {r["family_id"]: r for r in rows(run.out / "selection/audit.jsonl")}
+    # Families from live trials appear only in the round that selected them.
+    folder = run.out / "selection"
+    pool = {
+        r["family_id"]: r
+        for path in (*folder.glob("round_*.jsonl"), folder / "audit.jsonl")
+        for r in rows(path)
+    }
     return [
         job
         for entry in ledger

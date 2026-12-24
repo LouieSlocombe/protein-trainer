@@ -35,7 +35,7 @@ def initialize(run: Run, command: str) -> None:
     fragments = selection or command == "select"
     if (
         fragments
-        or command in {"fragment", "scan", "export"}
+        or command in {"fragment", "scan", "export", "dynamics"}
         or (command == "sample" and not run.cfg.source)
     ):
         run.complete("solvation" if run.cfg.source else "prepared")

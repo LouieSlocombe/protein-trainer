@@ -162,6 +162,7 @@ class Exploration(Schema):
     initial_timestep_fs: PositiveFloat
     pilot_steps_per_replica: PositiveInt
     rescore_stride_steps: PositiveInt
+    drift_steps: PositiveInt = 2000
 
     @model_validator(mode="after")
     def fractions(self) -> Self:

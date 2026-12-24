@@ -17,6 +17,7 @@ from .benchmark import benchmark
 from .collect import collect
 from .config import NAME_PATTERN, Source
 from .demo import demo
+from .dynamics import dynamics
 from .execution import SLURM_COMMANDS, Executor, execute_labels
 from .explore import explore
 from .export import export
@@ -104,6 +105,7 @@ def plan(run: Run, args: argparse.Namespace) -> Row:
         "benchmark": int(not args.predictions),
         "export": 1,
         "check-forces": 2 * len(STEPS_A) * args.atoms + 1,
+        "dynamics": counts["train"] and len(run.cfg.sampling.split_by_replica["train"]),
         "explore": 0 if args.acquire else len(args.members),
     }
 
@@ -286,9 +288,16 @@ def model_stage(run: Run, args: argparse.Namespace) -> Row:
             args.include_pair_repulsion,
             args.submit,
         )
+    if args.stage == "dynamics":
+        return dynamics(run, args.model, args.submit)
     if args.stage == "explore":
         return explore(
-            run, args.round, args.members, acquiring=args.acquire, submit=args.submit
+            run,
+            args.round,
+            args.members,
+            acquiring=args.acquire,
+            submit=args.submit,
+            live=args.live,
         )
     raise ValueError(f"Unknown stage {args.stage}")
 

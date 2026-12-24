@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -55,7 +56,13 @@ def replay_exclusions(run: Run, protocol: str) -> Exclusions:
                     digest(frame["frame_id"]) for frame in run.frames(replica)
                 )
     run.complete("fragment")
-    for item in rows(run.out / "fragments/index.jsonl"):
+    acquired = [
+        item
+        for path in sorted((run.out / "selection").glob("round_*.jsonl"))
+        for item in rows(path)
+        if "trial" in item
+    ]
+    for item in chain(rows(run.out / "fragments/index.jsonl"), acquired):
         split = run.cfg.sampling.split(item["replica"])
         if item["split"] != split:
             raise ValueError("Replay exclusion split differs from the replica")

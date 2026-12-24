@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -10,14 +11,14 @@ from protein_polar.explore import acquire, explore, force_disagreement, predict,
 from protein_polar.export import (
     agreement,
     comparison_panel,
-    export,
     verified_model,
-    worker,
 )
 from protein_polar.fit import fit
 from protein_polar.label import Budget, label
 from protein_polar.pipeline import initialize
-from protein_polar.storage import Run, read, rows, save_rows
+from protein_polar.storage import Run, rows, save_rows
+
+type Exporter = Callable[[Run, str], Path]
 
 
 def test_known_disagreement_and_quotas(run: Run) -> None:
@@ -43,28 +44,7 @@ def test_known_disagreement_and_quotas(run: Run) -> None:
     assert len({r["disagreement"] for r in chosen}) == 25
 
 
-def mock_export(run: Run, name: str) -> Path:
-    directory = run.out / "models" / name
-    checkpoint = run.out / f"{name}.model"
-    checkpoint.write_text(name)
-    export(run, name, checkpoint, "target", True, False)
-    request = read(directory / "request.json")
-    assert "--head" in request["command"]
-    assert "--polar-pair-repulsion" in request["command"]
-    assert 31 not in request["panel"][-1]["source_atom_indices"]
-    with (
-        patch("protein_polar.export.subprocess.run"),
-        patch("protein_polar.export.import_module"),
-        patch("protein_polar.export.version", return_value="fixture"),
-        patch("protein_polar.export.agreement", return_value={"passed": True}),
-    ):
-        (directory / "model.tmace").write_text(name)
-        worker(directory)
-    assert verified_model(directory).name == "model.tmace"
-    return directory
-
-
-def test_export_checks(run: Run) -> None:
+def test_export_checks(run: Run, mock_export: Exporter) -> None:
     demo(run)
     panel = comparison_panel(run)
     a, b = MagicMock(), MagicMock()
@@ -88,7 +68,7 @@ def test_export_checks(run: Run) -> None:
         verified_model(path)
 
 
-def test_acquire_label_refit(run: Run) -> None:
+def test_acquire_label_refit(run: Run, mock_export: Exporter) -> None:
     demo(run)
     valid = (run.out / "data/valid.xyz").read_bytes()
     reserved = (run.out / "reserved/blind.xyz").read_bytes()

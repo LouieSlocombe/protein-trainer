@@ -151,10 +151,11 @@ def _scans(cli: argparse.ArgumentParser, stage: str | None) -> None:
 
 def _models(cli: argparse.ArgumentParser, stage: str | None) -> None:
     group = cli.add_argument_group("models and training")
-    if stage in {None, "benchmark", "export"}:
+    if stage in {None, "benchmark", "export", "dynamics"}:
         group.add_argument(
             "--model", default="F0", help="Model identifier (default F0)"
         )
+    if stage in {None, "benchmark", "export"}:
         group.add_argument(
             "--checkpoint",
             type=Path,
@@ -206,6 +207,9 @@ def _models(cli: argparse.ArgumentParser, stage: str | None) -> None:
             action="store_true",
             help="Select families from completed scores",
         )
+        group.add_argument(
+            "--live", help="Add candidates from the finished trials of this model"
+        )
 
 
 def _options(cli: argparse.ArgumentParser, stage: str | None = None) -> None:
@@ -218,7 +222,7 @@ def _options(cli: argparse.ArgumentParser, stage: str | None = None) -> None:
         _force_check(cli)
     if stage in {None, "scan", "collect-scan"}:
         _scans(cli, stage)
-    if stage in {None, "benchmark", "fit", "export", "explore"}:
+    if stage in {None, "benchmark", "fit", "export", "dynamics", "explore"}:
         _models(cli, stage)
 
 
